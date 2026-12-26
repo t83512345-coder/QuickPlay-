@@ -566,7 +566,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
 
     private func evidence(from body: [String: Any]) -> StreamEvidence {
         let quality = doubleValue(body["quality"])
-        StreamEvidence(
+        return StreamEvidence(
             renderedWidth: doubleValue(body["width"]),
             renderedHeight: doubleValue(body["height"]),
             videoWidth: doubleValue(body["videoWidth"]),
