@@ -528,7 +528,7 @@ struct CustomPlayerView: View {
 
                 if hostKind == .actionExtension, let onHandoffToMainApp {
                     Button {
-                        onHandoffToMainApp?(false)
+                        onHandoffToMainApp(false)
                     } label: {
                         Text("完整模式")
                             .font(.system(size: 13, weight: .semibold))

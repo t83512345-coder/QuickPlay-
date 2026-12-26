@@ -19,12 +19,13 @@ final class PlayerAudioTap: @unchecked Sendable {
         tap = nil
     }
 
+    @MainActor
     @discardableResult
     func attach(to item: AVPlayerItem) async -> Bool {
         detach(from: item)
         didReceiveBuffer = false
 
-        let asset = item.asset
+        let asset = await item.asset
         let tracks: [AVAssetTrack]
         do {
             tracks = try await asset.loadTracks(withMediaType: .audio)
@@ -76,6 +77,7 @@ final class PlayerAudioTap: @unchecked Sendable {
         return true
     }
 
+    @MainActor
     func detach(from item: AVPlayerItem? = nil) {
         item?.audioMix = nil
         tap = nil
