@@ -1,0 +1,92 @@
+name: QuickPlay
+options:
+  bundleIdPrefix: com.quickplay
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hant
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    SWIFT_VERSION: "5.9"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: 1.0.0
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  QuickPlay:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: QuickPlay
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quickplay.app
+        PRODUCT_NAME: QuickPlay
+        INFOPLIST_FILE: QuickPlay/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: QuickPlay/QuickPlay.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    entitlements:
+      path: QuickPlay/QuickPlay.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.quickplay.shared
+    dependencies:
+      - target: QuickPlayAction
+        embed: true
+        codeSign: false
+      - sdk: MediaPlayer.framework
+    scheme:
+      gatherCoverageData: false
+
+  QuickPlayAction:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: QuickPlayAction
+        excludes:
+          - Info.plist
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.quickplay.app.QuickPlayAction
+        PRODUCT_NAME: QuickPlayAction
+        INFOPLIST_FILE: QuickPlayAction/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: QuickPlayAction/QuickPlayAction.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) QUICKPLAY_EXTENSION"
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    entitlements:
+      path: QuickPlayAction/QuickPlayAction.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.quickplay.shared
+    dependencies:
+      - sdk: MediaPlayer.framework
