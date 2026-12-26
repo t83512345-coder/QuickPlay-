@@ -27,11 +27,13 @@ final class PlayerLayerContainerView: UIView {
 
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
+    var fillsScreen: Bool
     var onLayerReady: (AVPlayerLayer) -> Void
 
     func makeUIView(context: Context) -> PlayerLayerContainerView {
         let view = PlayerLayerContainerView()
         view.player = player
+        view.playerLayer.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
         DispatchQueue.main.async {
             onLayerReady(view.playerLayer)
         }
@@ -42,7 +44,8 @@ struct PlayerLayerView: UIViewRepresentable {
         if uiView.player !== player {
             uiView.player = player
         }
-        uiView.playerLayer.videoGravity = .resizeAspect
+        uiView.playerLayer.videoGravity = fillsScreen ? .resizeAspectFill : .resizeAspect
         onLayerReady(uiView.playerLayer)
+        SystemVolumeController.shared.attach(to: uiView)
     }
 }

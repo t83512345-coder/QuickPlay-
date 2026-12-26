@@ -1,14 +1,20 @@
 import SwiftUI
 import UIKit
 
+enum PlayerPanAxis {
+    case horizontal
+    case verticalLeft
+    case verticalRight
+}
+
 struct PlayerGestureView: UIViewRepresentable {
     var isLocked: Bool
     var onSingleTap: () -> Void
     var onDoubleTapLeft: () -> Void
     var onDoubleTapRight: () -> Void
-    var onPanBegan: () -> Void
-    var onPanChanged: (CGFloat, CGFloat) -> Void
-    var onPanEnded: () -> Void
+    var onPanBegan: (PlayerPanAxis) -> Void
+    var onPanChanged: (PlayerPanAxis, CGPoint, CGSize) -> Void
+    var onPanEnded: (PlayerPanAxis) -> Void
     var onLongPressBegan: () -> Void
     var onLongPressEnded: () -> Void
 
@@ -20,6 +26,7 @@ struct PlayerGestureView: UIViewRepresentable {
         let view = UIView()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = false
+        SystemVolumeController.shared.attach(to: view)
 
         let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
@@ -35,8 +42,8 @@ struct PlayerGestureView: UIViewRepresentable {
         pan.delegate = context.coordinator
 
         let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.38
-        longPress.allowableMovement = 18
+        longPress.minimumPressDuration = 0.35
+        longPress.allowableMovement = 12
         longPress.delegate = context.coordinator
 
         view.addGestureRecognizer(doubleTap)
@@ -48,12 +55,14 @@ struct PlayerGestureView: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.parent = self
+        SystemVolumeController.shared.attach(to: uiView)
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: PlayerGestureView
-        private var panStartX: CGFloat = 0
-        private var didBeginPan = false
+        private var lockedAxis: PlayerPanAxis?
+        private var panStartPoint: CGPoint = .zero
+        private let axisLockThreshold: CGFloat = 9
 
         init(parent: PlayerGestureView) {
             self.parent = parent
@@ -76,24 +85,35 @@ struct PlayerGestureView: UIViewRepresentable {
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             guard !parent.isLocked, let view = gesture.view else { return }
             let translation = gesture.translation(in: view)
+            let size = view.bounds.size
+
             switch gesture.state {
             case .began:
-                panStartX = translation.x
-                didBeginPan = false
+                lockedAxis = nil
+                panStartPoint = gesture.location(in: view)
             case .changed:
-                if !didBeginPan {
-                    if abs(translation.x) < 8 || abs(translation.x) < abs(translation.y) {
-                        return
+                if lockedAxis == nil {
+                    let distance = hypot(translation.x, translation.y)
+                    guard distance >= axisLockThreshold else { return }
+                    if abs(translation.x) >= abs(translation.y) {
+                        lockedAxis = .horizontal
+                    } else if panStartPoint.x < view.bounds.midX {
+                        lockedAxis = .verticalLeft
+                    } else {
+                        lockedAxis = .verticalRight
                     }
-                    didBeginPan = true
-                    parent.onPanBegan()
+                    if let lockedAxis {
+                        parent.onPanBegan(lockedAxis)
+                    }
                 }
-                parent.onPanChanged(translation.x, view.bounds.width)
+                if let lockedAxis {
+                    parent.onPanChanged(lockedAxis, translation, size)
+                }
             case .ended, .cancelled, .failed:
-                if didBeginPan {
-                    parent.onPanEnded()
+                if let lockedAxis {
+                    parent.onPanEnded(lockedAxis)
                 }
-                didBeginPan = false
+                lockedAxis = nil
             default:
                 break
             }
@@ -119,9 +139,12 @@ struct PlayerGestureView: UIViewRepresentable {
             if parent.isLocked {
                 return gestureRecognizer is UITapGestureRecognizer && (gestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired == 1
             }
-            if let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view {
-                let velocity = pan.velocity(in: view)
-                return abs(velocity.x) > abs(velocity.y)
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if touch.view is UIControl {
+                return false
             }
             return true
         }

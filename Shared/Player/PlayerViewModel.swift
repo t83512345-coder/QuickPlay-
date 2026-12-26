@@ -24,6 +24,9 @@ final class PlayerViewModel: ObservableObject {
     @Published var resumeToast: String?
     @Published var isBuffering = false
     @Published var videoTitle: String = ""
+    @Published var brightnessHUD: Double?
+    @Published var volumeHUD: Double?
+    @Published var fillsScreen = false
 
     enum SeekFlashSide {
         case left, right
@@ -47,6 +50,10 @@ final class PlayerViewModel: ObservableObject {
     private var didApplyResume = false
     private var preferredStart: Double?
     private var historySaveTask: Task<Void, Never>?
+    private var lastPreviewSeekAt: Date?
+    private var brightnessStart: CGFloat = 0.5
+    private var volumeStart: Float = 0.5
+    private var levelHUDTask: Task<Void, Never>?
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -75,6 +82,8 @@ final class PlayerViewModel: ObservableObject {
         self.currentTime = 0
         self.duration = 0
         self.isLive = false
+        self.brightnessHUD = nil
+        self.volumeHUD = nil
 
         configureAudioSession()
 
@@ -158,6 +167,7 @@ final class PlayerViewModel: ObservableObject {
         wasPlayingBeforeScrub = isPlaying
         scrubTarget = currentTime
         scrubDelta = 0
+        lastPreviewSeekAt = nil
         player.pause()
         showControls = true
         hideControlsTask?.cancel()
@@ -169,19 +179,80 @@ final class PlayerViewModel: ObservableObject {
         let delta = Double(translationX / viewWidth) * sensitivity
         scrubDelta = delta
         scrubTarget = clampTime(currentTime + delta)
-        seek(to: scrubTarget, precise: false)
+        previewSeekIfNeeded()
+    }
+
+    func updateScrub(toProgress progress: Double) {
+        guard duration > 0, !isLive else { return }
+        if !isScrubbing {
+            beginScrub()
+        }
+        let clamped = min(max(progress, 0), 1)
+        scrubTarget = clampTime(clamped * duration)
+        scrubDelta = scrubTarget - currentTime
+        previewSeekIfNeeded()
     }
 
     func endScrub() {
         guard isScrubbing else { return }
         seek(to: scrubTarget, precise: true)
         isScrubbing = false
+        lastPreviewSeekAt = nil
         if wasPlayingBeforeScrub {
             player.play()
             player.rate = rate
             isPlaying = true
         }
         scheduleControlsHide()
+    }
+
+    func beginBrightnessAdjust() {
+        guard !isLocked else { return }
+        brightnessStart = BrightnessController.current
+        brightnessHUD = Double(brightnessStart)
+        hideControlsTask?.cancel()
+    }
+
+    func updateBrightness(translationY: CGFloat, viewHeight: CGFloat) {
+        guard !isLocked, viewHeight > 1 else { return }
+        let delta = Double(-translationY / viewHeight)
+        let next = min(max(Double(brightnessStart) + delta, 0.01), 1)
+        BrightnessController.set(CGFloat(next))
+        brightnessHUD = next
+    }
+
+    func endBrightnessAdjust() {
+        scheduleLevelHUDHide()
+        scheduleControlsHide()
+    }
+
+    func beginVolumeAdjust() {
+        guard !isLocked else { return }
+        volumeStart = SystemVolumeController.shared.current
+        volumeHUD = Double(volumeStart)
+        hideControlsTask?.cancel()
+    }
+
+    func updateVolume(translationY: CGFloat, viewHeight: CGFloat) {
+        guard !isLocked, viewHeight > 1 else { return }
+        let delta = Float(-translationY / viewHeight)
+        let next = min(max(volumeStart + delta, 0), 1)
+        SystemVolumeController.shared.set(next)
+        volumeHUD = Double(next)
+    }
+
+    func endVolumeAdjust() {
+        scheduleLevelHUDHide()
+        scheduleControlsHide()
+    }
+
+    func toggleFillMode() {
+        fillsScreen.toggle()
+        userInteracted()
+    }
+
+    func skipByConfiguredStep(forward: Bool) {
+        handleDoubleTap(isRightSide: forward)
     }
 
     func beginLongPress() {
@@ -245,6 +316,7 @@ final class PlayerViewModel: ObservableObject {
         historySaveTask?.cancel()
         hideControlsTask?.cancel()
         seekFlashTask?.cancel()
+        levelHUDTask?.cancel()
         player.pause()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
@@ -360,13 +432,33 @@ final class PlayerViewModel: ObservableObject {
         return max(0, seconds)
     }
 
+    private func previewSeekIfNeeded() {
+        let now = Date()
+        if let lastPreviewSeekAt, now.timeIntervalSince(lastPreviewSeekAt) < 0.05 {
+            return
+        }
+        lastPreviewSeekAt = now
+        seek(to: scrubTarget, precise: false)
+    }
+
+    private func scheduleLevelHUDHide() {
+        levelHUDTask?.cancel()
+        levelHUDTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            self?.brightnessHUD = nil
+            self?.volumeHUD = nil
+        }
+    }
+
     private func scheduleControlsHide() {
         hideControlsTask?.cancel()
         guard !isLocked else { return }
         hideControlsTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 3_200_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
             guard let self, self.isPlaying, !self.isScrubbing, !self.longPressActive else { return }
+            guard self.brightnessHUD == nil, self.volumeHUD == nil else { return }
             self.showControls = false
         }
     }

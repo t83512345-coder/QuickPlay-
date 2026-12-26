@@ -40,7 +40,7 @@ struct SettingsView: View {
                 Section {
                     Toggle("顯示返回 Chrome 按鈕", isOn: $settings.showChromeReturnButton)
                 } footer: {
-                    Text("主 App 播放時，左上角與底部會顯示「← Chrome」，點一下立刻回到 Chrome。")
+                    Text("主 App 播放時，左上角會顯示「← Chrome」，點一下立刻回到 Chrome。")
                 }
 
                 Section("儲存狀態") {

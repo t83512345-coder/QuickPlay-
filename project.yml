@@ -53,6 +53,7 @@ targets:
       - target: QuickPlayAction
         embed: true
         codeSign: false
+      - sdk: MediaPlayer.framework
     scheme:
       gatherCoverageData: false
 
@@ -81,8 +82,11 @@ targets:
           - "@executable_path/../../Frameworks"
         SKIP_INSTALL: YES
         TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
     entitlements:
       path: QuickPlayAction/QuickPlayAction.entitlements
       properties:
         com.apple.security.application-groups:
           - group.com.quickplay.shared
+    dependencies:
+      - sdk: MediaPlayer.framework

@@ -26,8 +26,8 @@ struct CustomPlayerView: View {
     @State private var showSpeedMenu = false
     @State private var showStreamPicker = false
     @State private var isLandscape = false
-    @State private var dragOffset: CGFloat = 0
     @State private var sceneView: UIView?
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         GeometryReader { geo in
@@ -39,7 +39,7 @@ struct CustomPlayerView: View {
                 }
                 .frame(width: 0, height: 0)
 
-                PlayerLayerView(player: viewModel.player) { layer in
+                PlayerLayerView(player: viewModel.player, fillsScreen: viewModel.fillsScreen) { layer in
                     if hostKind == .mainApp {
                         pipController.attach(to: layer)
                     }
@@ -51,11 +51,36 @@ struct CustomPlayerView: View {
                     onSingleTap: { viewModel.toggleControls() },
                     onDoubleTapLeft: { viewModel.handleDoubleTap(isRightSide: false) },
                     onDoubleTapRight: { viewModel.handleDoubleTap(isRightSide: true) },
-                    onPanBegan: { viewModel.beginScrub() },
-                    onPanChanged: { translation, width in
-                        viewModel.updateScrub(translationX: translation, viewWidth: width)
+                    onPanBegan: { axis in
+                        switch axis {
+                        case .horizontal:
+                            viewModel.beginScrub()
+                        case .verticalLeft:
+                            viewModel.beginBrightnessAdjust()
+                        case .verticalRight:
+                            viewModel.beginVolumeAdjust()
+                        }
                     },
-                    onPanEnded: { viewModel.endScrub() },
+                    onPanChanged: { axis, translation, size in
+                        switch axis {
+                        case .horizontal:
+                            viewModel.updateScrub(translationX: translation.x, viewWidth: size.width)
+                        case .verticalLeft:
+                            viewModel.updateBrightness(translationY: translation.y, viewHeight: size.height)
+                        case .verticalRight:
+                            viewModel.updateVolume(translationY: translation.y, viewHeight: size.height)
+                        }
+                    },
+                    onPanEnded: { axis in
+                        switch axis {
+                        case .horizontal:
+                            viewModel.endScrub()
+                        case .verticalLeft:
+                            viewModel.endBrightnessAdjust()
+                        case .verticalRight:
+                            viewModel.endVolumeAdjust()
+                        }
+                    },
                     onLongPressBegan: { viewModel.beginLongPress() },
                     onLongPressEnded: { viewModel.endLongPress() }
                 )
@@ -66,10 +91,12 @@ struct CustomPlayerView: View {
                         .progressViewStyle(.circular)
                         .tint(.white)
                         .scaleEffect(1.2)
+                        .allowsHitTesting(false)
                 }
 
                 seekFlashOverlay
                 scrubHUD
+                levelHUD
                 longPressBadge
                 resumeToast
                 upgradeToastOverlay
@@ -80,8 +107,6 @@ struct CustomPlayerView: View {
                     controlsOverlay(size: geo.size)
                 }
             }
-            .offset(y: dragOffset)
-            .gesture(dismissDrag)
             .statusBarHidden(true)
             .onAppear {
                 viewModel.userInteracted()
@@ -107,41 +132,22 @@ struct CustomPlayerView: View {
         .background(Color.black)
     }
 
-    private var dismissDrag: some Gesture {
-        DragGesture(minimumDistance: 24)
-            .onChanged { value in
-                guard hostKind == .actionExtension, !viewModel.isLocked else { return }
-                if value.translation.height > 0, abs(value.translation.height) > abs(value.translation.width) {
-                    dragOffset = value.translation.height
-                }
-            }
-            .onEnded { value in
-                guard hostKind == .actionExtension, !viewModel.isLocked else {
-                    dragOffset = 0
-                    return
-                }
-                if value.translation.height > 120 {
-                    onClose()
-                } else {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                        dragOffset = 0
-                    }
-                }
-            }
-    }
-
     @ViewBuilder
     private var seekFlashOverlay: some View {
         if let text = viewModel.seekFlashText {
             HStack {
                 if viewModel.seekFlashSide == .right { Spacer() }
-                Text(text)
-                    .font(.system(size: 28, weight: .bold, design: .rounded))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 12)
-                    .background(.black.opacity(0.55), in: Capsule())
-                    .padding(.horizontal, 36)
+                VStack(spacing: 8) {
+                    Image(systemName: viewModel.seekFlashSide == .right ? "goforward" : "gobackward")
+                        .font(.system(size: 28, weight: .semibold))
+                    Text(text)
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 16)
+                .background(.black.opacity(0.5), in: Circle())
+                .padding(.horizontal, 42)
                 if viewModel.seekFlashSide == .left { Spacer() }
             }
             .allowsHitTesting(false)
@@ -158,7 +164,7 @@ struct CustomPlayerView: View {
                     .foregroundColor(.white)
                 Text(TimeFormatting.signedDelta(viewModel.scrubDelta))
                     .font(.system(size: 18, weight: .medium, design: .rounded))
-                    .foregroundColor(.white.opacity(0.9))
+                    .foregroundColor(.white.opacity(0.92))
                 ProgressView(value: progressValue(viewModel.scrubTarget))
                     .tint(.white)
                     .frame(width: 220)
@@ -171,10 +177,44 @@ struct CustomPlayerView: View {
     }
 
     @ViewBuilder
+    private var levelHUD: some View {
+        if let brightness = viewModel.brightnessHUD {
+            verticalLevelHUD(icon: brightnessIcon(brightness), value: brightness, title: "亮度")
+        } else if let volume = viewModel.volumeHUD {
+            verticalLevelHUD(icon: volumeIcon(volume), value: volume, title: "音量")
+        }
+    }
+
+    private func verticalLevelHUD(icon: String, value: Double, title: String) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+            ZStack(alignment: .bottom) {
+                Capsule()
+                    .fill(Color.white.opacity(0.22))
+                    .frame(width: 8, height: 132)
+                Capsule()
+                    .fill(Color.white)
+                    .frame(width: 8, height: max(8, 132 * value))
+            }
+            Text("\(Int((value * 100).rounded()))%")
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
+            Text(title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(0.8))
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .background(.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
     private var longPressBadge: some View {
         if viewModel.longPressActive {
             VStack {
-                Text(String(format: "%.1fx 快轉中", AppSettings.shared.longPressSpeed.rawValue))
+                Text(String(format: "%.1fx ▶▶", AppSettings.shared.longPressSpeed.rawValue))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 14)
@@ -189,24 +229,17 @@ struct CustomPlayerView: View {
 
     @ViewBuilder
     private var resumeToast: some View {
-        if let toast = viewModel.resumeToast {
-            VStack {
-                Spacer()
-                Text(toast)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(.black.opacity(0.62), in: Capsule())
-                    .padding(.bottom, 110)
-            }
-            .allowsHitTesting(false)
-        }
+        toastCapsule(viewModel.resumeToast)
     }
 
     @ViewBuilder
     private var upgradeToastOverlay: some View {
-        if let toast = upgradeToast {
+        toastCapsule(upgradeToast)
+    }
+
+    @ViewBuilder
+    private func toastCapsule(_ toast: String?) -> some View {
+        if let toast {
             VStack {
                 Spacer()
                 Text(toast)
@@ -215,7 +248,7 @@ struct CustomPlayerView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(.black.opacity(0.62), in: Capsule())
-                    .padding(.bottom, 110)
+                    .padding(.bottom, 118)
             }
             .allowsHitTesting(false)
         }
@@ -286,42 +319,46 @@ struct CustomPlayerView: View {
     }
 
     private func controlsOverlay(size: CGSize) -> some View {
-        VStack(spacing: 0) {
-            topBar
-            Spacer()
+        ZStack {
+            VStack(spacing: 0) {
+                topBar
+                Spacer()
+                    .allowsHitTesting(false)
+                if viewModel.isLocked {
+                    lockedHint
+                } else {
+                    bottomBar
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 10)
+
             if !viewModel.isLocked {
-                bottomBar
-            } else {
-                lockedHint
+                centerControls
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
     }
 
     private var topBar: some View {
-        HStack(spacing: 10) {
-            if hostKind == .mainApp, showChromeReturn {
-                Button(action: onReturnToChrome) {
+        HStack(spacing: 8) {
+            Button(action: closeOrChrome) {
+                if hostKind == .mainApp, showChromeReturn {
                     Label("Chrome", systemImage: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(.black.opacity(0.55), in: Capsule())
-                }
-                .accessibilityLabel("返回 Chrome")
-            } else {
-                Button(action: onClose) {
+                } else {
                     Image(systemName: "xmark")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundColor(.white)
                         .frame(width: 36, height: 36)
                         .background(.black.opacity(0.55), in: Circle())
                 }
-                .accessibilityLabel("關閉")
             }
+            .accessibilityLabel(hostKind == .mainApp && showChromeReturn ? "返回 Chrome" : "關閉")
 
             Text(viewModel.videoTitle)
                 .font(.system(size: 14, weight: .medium))
@@ -329,50 +366,99 @@ struct CustomPlayerView: View {
                 .lineLimit(1)
             Spacer()
 
-            if hostKind == .actionExtension, let onHandoffToMainApp {
-                Button(action: onHandoffToMainApp) {
-                    Text("完整模式")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(.black.opacity(0.55), in: Capsule())
+            pillButton(viewModel.fillsScreen ? "填充" : "適應", systemImage: viewModel.fillsScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
+                viewModel.toggleFillMode()
+            }
+            .accessibilityLabel(viewModel.fillsScreen ? "符合畫面" : "填滿畫面")
+
+            iconButton(isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate") {
+                toggleOrientation()
+            }
+            .accessibilityLabel("切換方向")
+
+            if hostKind == .mainApp, pipController.isSupported {
+                iconButton("pip.enter") {
+                    pipController.toggle()
                 }
+                .accessibilityLabel("子母畫面")
             }
 
-            Button {
-                viewModel.toggleLock()
-            } label: {
-                Image(systemName: viewModel.isLocked ? "lock.fill" : "lock.open")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(width: 36, height: 36)
-                    .background(.black.opacity(0.55), in: Circle())
+            if streams.count > 1 {
+                pillButton("來源", systemImage: "rectangle.stack") {
+                    showStreamPicker = true
+                    viewModel.userInteracted()
+                }
+                .accessibilityLabel("選擇影片來源")
             }
-            .accessibilityLabel(viewModel.isLocked ? "解除鎖定" : "鎖定手勢")
+        }
+    }
+
+    private var centerControls: some View {
+        HStack(spacing: 36) {
+            Button {
+                viewModel.skipByConfiguredStep(forward: false)
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "gobackward")
+                        .font(.system(size: 28, weight: .semibold))
+                    Text("-\(settings.seekStep.rawValue)秒")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .frame(width: 64, height: 64)
+                .background(.black.opacity(0.38), in: Circle())
+            }
+            .accessibilityLabel("快退 \(settings.seekStep.rawValue) 秒")
+
+            Button {
+                viewModel.togglePlayPause()
+            } label: {
+                Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundColor(.white)
+                    .frame(width: 76, height: 76)
+                    .background(.black.opacity(0.45), in: Circle())
+            }
+            .accessibilityLabel(viewModel.isPlaying ? "暫停" : "播放")
+
+            Button {
+                viewModel.skipByConfiguredStep(forward: true)
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "goforward")
+                        .font(.system(size: 28, weight: .semibold))
+                    Text("+\(settings.seekStep.rawValue)秒")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .frame(width: 64, height: 64)
+                .background(.black.opacity(0.38), in: Circle())
+            }
+            .accessibilityLabel("快轉 \(settings.seekStep.rawValue) 秒")
         }
     }
 
     private var lockedHint: some View {
-        Text("已鎖定手勢，點一下畫面可顯示解鎖")
-            .font(.footnote)
-            .foregroundColor(.white.opacity(0.85))
-            .padding(.bottom, 18)
+        HStack {
+            Button {
+                viewModel.toggleLock()
+            } label: {
+                Label("解除鎖定", systemImage: "lock.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+            Spacer()
+        }
+        .padding(.bottom, 8)
     }
 
     private var bottomBar: some View {
         VStack(spacing: 10) {
             scrubber
-            HStack(spacing: 14) {
-                Button {
-                    viewModel.togglePlayPause()
-                } label: {
-                    Image(systemName: viewModel.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 44, height: 44)
-                }
-
+            HStack(spacing: 12) {
                 Button {
                     showSpeedMenu = true
                     viewModel.userInteracted()
@@ -380,59 +466,34 @@ struct CustomPlayerView: View {
                     Text(speedLabel(viewModel.rate))
                         .font(.system(size: 14, weight: .semibold, design: .rounded))
                         .foregroundColor(.white)
-                        .frame(minWidth: 48, minHeight: 44)
-                }
-
-                if streams.count > 1 {
-                    Button {
-                        showStreamPicker = true
-                        viewModel.userInteracted()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "rectangle.stack")
-                                .font(.system(size: 14, weight: .semibold))
-                            Text("來源")
-                                .font(.system(size: 13, weight: .semibold))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
                         .background(.white.opacity(0.14), in: Capsule())
-                    }
-                    .accessibilityLabel("選擇影片來源")
                 }
+                .accessibilityLabel("播放速度")
+
+                Button {
+                    viewModel.toggleLock()
+                } label: {
+                    Image(systemName: "lock.open")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 36, height: 36)
+                        .background(.white.opacity(0.14), in: Circle())
+                }
+                .accessibilityLabel("鎖定手勢")
 
                 Spacer()
 
-                Button {
-                    toggleOrientation()
-                } label: {
-                    Image(systemName: isLandscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("切換方向")
-
-                if hostKind == .mainApp, pipController.isSupported {
-                    Button {
-                        pipController.toggle()
-                    } label: {
-                        Image(systemName: "pip.enter")
-                            .font(.system(size: 16, weight: .semibold))
+                if hostKind == .actionExtension, let onHandoffToMainApp {
+                    Button(action: onHandoffToMainApp) {
+                        Text("完整模式")
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 44, height: 44)
+                            .padding(.horizontal, 12)
+                            .frame(height: 36)
+                            .background(Color.accentColor.opacity(0.95), in: Capsule())
                     }
-                    .accessibilityLabel("子母畫面")
-                }
-
-                Button(action: closeOrChrome) {
-                    Text(hostKind == .mainApp && showChromeReturn ? "← Chrome" : "關閉")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
-                        .background(Color.accentColor.opacity(0.95), in: Capsule())
                 }
             }
         }
@@ -445,17 +506,19 @@ struct CustomPlayerView: View {
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
                 let progress = progressValue(viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime)
+                let thumb: CGFloat = viewModel.isScrubbing ? 22 : 16
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(Color.white.opacity(0.25))
-                        .frame(height: 4)
+                        .frame(height: viewModel.isScrubbing ? 7 : 5)
                     Capsule()
                         .fill(Color.white)
-                        .frame(width: width * progress, height: 4)
+                        .frame(width: width * progress, height: viewModel.isScrubbing ? 7 : 5)
                     Circle()
                         .fill(Color.white)
-                        .frame(width: 16, height: 16)
-                        .offset(x: max(0, width * progress - 8))
+                        .frame(width: thumb, height: thumb)
+                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .offset(x: max(0, width * progress - thumb / 2))
                 }
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
@@ -463,14 +526,8 @@ struct CustomPlayerView: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard !viewModel.isLocked, viewModel.duration > 0, !viewModel.isLive else { return }
-                            if !viewModel.isScrubbing {
-                                viewModel.beginScrub()
-                            }
                             let ratio = min(max(value.location.x / width, 0), 1)
-                            let target = ratio * viewModel.duration
-                            viewModel.scrubTarget = target
-                            viewModel.scrubDelta = target - viewModel.currentTime
-                            viewModel.seek(to: target, precise: false)
+                            viewModel.updateScrub(toProgress: ratio)
                         }
                         .onEnded { _ in
                             viewModel.endScrub()
@@ -480,16 +537,42 @@ struct CustomPlayerView: View {
             .frame(height: 44)
 
             HStack {
-                Text(TimeFormatting.clock(viewModel.currentTime))
+                Text(TimeFormatting.clock(viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime))
                 Spacer()
                 if viewModel.isLive {
                     Text("直播")
                 } else {
-                    Text("-" + TimeFormatting.clock(max(viewModel.duration - viewModel.currentTime, 0)))
+                    Text(TimeFormatting.clock(viewModel.duration))
+                    Text("-" + TimeFormatting.clock(max(viewModel.duration - (viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime), 0)))
                 }
             }
             .font(.system(size: 12, weight: .medium, design: .rounded))
             .foregroundColor(.white.opacity(0.9))
+        }
+    }
+
+    private func pillButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(.black.opacity(0.55), in: Capsule())
+        }
+    }
+
+    private func iconButton(_ systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 32, height: 32)
+                .background(.black.opacity(0.55), in: Circle())
         }
     }
 
@@ -513,9 +596,23 @@ struct CustomPlayerView: View {
         }
     }
 
+    private func brightnessIcon(_ value: Double) -> String {
+        if value < 0.2 { return "sun.min" }
+        if value > 0.75 { return "sun.max.fill" }
+        return "sun.max"
+    }
+
+    private func volumeIcon(_ value: Double) -> String {
+        if value <= 0.001 { return "speaker.slash.fill" }
+        if value < 0.35 { return "speaker.wave.1.fill" }
+        if value < 0.7 { return "speaker.wave.2.fill" }
+        return "speaker.wave.3.fill"
+    }
+
     private func toggleOrientation() {
         isLandscape.toggle()
         requestOrientation(isLandscape ? .landscapeRight : .portrait)
+        viewModel.userInteracted()
     }
 
     private func restorePortrait() {
