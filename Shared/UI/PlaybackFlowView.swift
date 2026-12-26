@@ -154,7 +154,7 @@ struct PlaybackFlowView: View {
     var hostKind: PlayerHostKind
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
-    var onHandoffToMainApp: ((Double) -> Void)?
+    var onHandoffToMainApp: ((Double, Bool) -> Void)?
 
     var body: some View {
         PlaybackFlowContent(
@@ -179,7 +179,7 @@ private struct PlaybackFlowContent: View {
     var hostKind: PlayerHostKind
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
-    var onHandoffToMainApp: ((Double) -> Void)?
+    var onHandoffToMainApp: ((Double, Bool) -> Void)?
 
     var body: some View {
         ZStack {
@@ -218,6 +218,7 @@ private struct PlaybackFlowContent: View {
                         showChromeReturn: settings.showChromeReturnButton,
                         upgradeOffer: coordinator.upgradeOffer,
                         upgradeToast: coordinator.upgradeToast,
+                        enableAISubtitlesOnAppear: request.enableAISubtitles,
                         onClose: {
                             coordinator.shutdown()
                             onClose()
@@ -226,10 +227,10 @@ private struct PlaybackFlowContent: View {
                             coordinator.playerModel.persistProgress()
                             onReturnToChrome()
                         },
-                        onHandoffToMainApp: onHandoffToMainApp == nil ? nil : {
+                        onHandoffToMainApp: onHandoffToMainApp == nil ? nil : { enableAI in
                             let time = coordinator.playerModel.currentTime
                             coordinator.playerModel.persistProgress()
-                            onHandoffToMainApp?(time)
+                            onHandoffToMainApp?(time, enableAI)
                         },
                         onSelectStream: { stream in
                             coordinator.play(stream)

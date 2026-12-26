@@ -16,7 +16,8 @@ struct QuickPlayApp: App {
                         incomingRequest = PlaybackRequest(
                             pageURL: parsed.pageURL,
                             startAt: parsed.timestamp,
-                            source: parsed.source ?? "chrome"
+                            source: parsed.source ?? "chrome",
+                            enableAISubtitles: parsed.enableAISubtitles
                         )
                     }
                 }

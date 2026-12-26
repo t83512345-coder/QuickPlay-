@@ -30,8 +30,8 @@ struct ActionRootView: View {
                         hostKind: .actionExtension,
                         onClose: onClose,
                         onReturnToChrome: onClose,
-                        onHandoffToMainApp: { timestamp in
-                            handoffToMainApp(pageURL: pageURL, timestamp: timestamp)
+                        onHandoffToMainApp: { timestamp, enableAI in
+                            handoffToMainApp(pageURL: pageURL, timestamp: timestamp, enableAISubtitles: enableAI)
                         }
                     )
                 }
@@ -52,11 +52,16 @@ struct ActionRootView: View {
     private func openMainAppIfNeeded() {
         guard !didRoute, let pageURL else { return }
         didRoute = true
-        handoffToMainApp(pageURL: pageURL, timestamp: nil)
+        handoffToMainApp(pageURL: pageURL, timestamp: nil, enableAISubtitles: false)
     }
 
-    private func handoffToMainApp(pageURL: URL, timestamp: Double?) {
-        guard let deepLink = DeepLink.playURL(for: pageURL, timestamp: timestamp, source: "chrome") else {
+    private func handoffToMainApp(pageURL: URL, timestamp: Double?, enableAISubtitles: Bool) {
+        guard let deepLink = DeepLink.playURL(
+            for: pageURL,
+            timestamp: timestamp,
+            source: "chrome",
+            enableAISubtitles: enableAISubtitles
+        ) else {
             handoffMessage = "無法建立主 App 連結。"
             return
         }

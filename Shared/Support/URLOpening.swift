@@ -63,7 +63,12 @@ enum ChromeLauncher {
 }
 
 enum DeepLink {
-    static func playURL(for pageURL: URL, timestamp: Double? = nil, source: String = "chrome") -> URL? {
+    static func playURL(
+        for pageURL: URL,
+        timestamp: Double? = nil,
+        source: String = "chrome",
+        enableAISubtitles: Bool = false
+    ) -> URL? {
         var components = URLComponents()
         components.scheme = AppIdentity.urlScheme
         components.host = "play"
@@ -74,11 +79,14 @@ enum DeepLink {
         if let timestamp, timestamp.isFinite, timestamp > 0 {
             items.append(URLQueryItem(name: "t", value: String(timestamp)))
         }
+        if enableAISubtitles {
+            items.append(URLQueryItem(name: "ai", value: "1"))
+        }
         components.queryItems = items
         return components.url
     }
 
-    static func parse(_ url: URL) -> (pageURL: URL, timestamp: Double?, source: String?)? {
+    static func parse(_ url: URL) -> (pageURL: URL, timestamp: Double?, source: String?, enableAISubtitles: Bool)? {
         guard url.scheme == AppIdentity.urlScheme else { return nil }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let items = components?.queryItems ?? []
@@ -88,6 +96,7 @@ enum DeepLink {
         }
         let timestamp = items.first(where: { $0.name == "t" })?.value.flatMap(Double.init)
         let source = items.first(where: { $0.name == "source" })?.value
-        return (pageURL, timestamp, source)
+        let enableAI = items.first(where: { $0.name == "ai" })?.value == "1"
+        return (pageURL, timestamp, source, enableAI)
     }
 }

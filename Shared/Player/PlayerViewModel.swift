@@ -27,6 +27,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var brightnessHUD: Double?
     @Published var volumeHUD: Double?
     @Published var fillsScreen = false
+    @Published var playbackGeneration = 0
 
     enum SeekFlashSide {
         case left, right
@@ -34,7 +35,7 @@ final class PlayerViewModel: ObservableObject {
 
     private(set) var pageURL: URL?
     private(set) var streamURL: URL?
-    private var headers = PlaybackHeaders.default
+    private(set) var headers = PlaybackHeaders.default
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var timeControlObservation: NSKeyValueObservation?
@@ -91,6 +92,7 @@ final class PlayerViewModel: ObservableObject {
         let item = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: item)
         observeItem(item)
+        playbackGeneration += 1
         player.play()
         isPlaying = true
         rate = 1.0

@@ -79,6 +79,16 @@ final class AppSettings: ObservableObject {
         static let longPressSpeed = "settings.longPressSpeed"
         static let scrubSensitivity = "settings.scrubSensitivity"
         static let showChromeReturn = "settings.showChromeReturn"
+        static let subtitleEngine = "settings.subtitleEngine"
+        static let subtitleSourceLanguage = "settings.subtitleSourceLanguage"
+        static let subtitleDisplayMode = "settings.subtitleDisplayMode"
+        static let subtitleFontSize = "settings.subtitleFontSize"
+        static let cloudAPIProvider = "settings.cloudAPIProvider"
+        static let cloudAPIKey = "settings.cloudAPIKey"
+        static let cloudAPIBaseURL = "settings.cloudAPIBaseURL"
+        static let whisperModel = "settings.whisperModel"
+        static let translationModel = "settings.translationModel"
+        static let hlsAudioFallbackEnabled = "settings.hlsAudioFallbackEnabled"
     }
 
     @Published var launchMode: LaunchMode {
@@ -101,6 +111,57 @@ final class AppSettings: ObservableObject {
         didSet { SharedStore.set(showChromeReturnButton, forKey: Key.showChromeReturn) }
     }
 
+    @Published var subtitleEngine: SubtitleEngineKind {
+        didSet { SharedStore.set(subtitleEngine.rawValue, forKey: Key.subtitleEngine) }
+    }
+
+    @Published var subtitleSourceLanguage: SubtitleSourceLanguage {
+        didSet { SharedStore.set(subtitleSourceLanguage.rawValue, forKey: Key.subtitleSourceLanguage) }
+    }
+
+    @Published var subtitleDisplayMode: SubtitleDisplayMode {
+        didSet { SharedStore.set(subtitleDisplayMode.rawValue, forKey: Key.subtitleDisplayMode) }
+    }
+
+    @Published var subtitleFontSize: SubtitleFontSize {
+        didSet { SharedStore.set(subtitleFontSize.rawValue, forKey: Key.subtitleFontSize) }
+    }
+
+    @Published var cloudAPIProvider: CloudAPIProvider {
+        didSet {
+            SharedStore.set(cloudAPIProvider.rawValue, forKey: Key.cloudAPIProvider)
+            applyProviderDefaultsIfNeeded(previous: oldValue)
+        }
+    }
+
+    @Published var cloudAPIKey: String {
+        didSet { SharedStore.set(cloudAPIKey, forKey: Key.cloudAPIKey) }
+    }
+
+    @Published var cloudAPIBaseURL: String {
+        didSet { SharedStore.set(cloudAPIBaseURL, forKey: Key.cloudAPIBaseURL) }
+    }
+
+    @Published var whisperModel: String {
+        didSet { SharedStore.set(whisperModel, forKey: Key.whisperModel) }
+    }
+
+    @Published var translationModel: String {
+        didSet { SharedStore.set(translationModel, forKey: Key.translationModel) }
+    }
+
+    @Published var hlsAudioFallbackEnabled: Bool {
+        didSet { SharedStore.set(hlsAudioFallbackEnabled, forKey: Key.hlsAudioFallbackEnabled) }
+    }
+
+    var resolvedAPIBaseURL: String {
+        let custom = cloudAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cloudAPIProvider == .custom {
+            return custom
+        }
+        return custom.isEmpty ? cloudAPIProvider.defaultBaseURL : custom
+    }
+
     private init() {
         let modeRaw = SharedStore.string(forKey: Key.launchMode) ?? LaunchMode.actionExtension.rawValue
         launchMode = LaunchMode(rawValue: modeRaw) ?? .actionExtension
@@ -115,6 +176,43 @@ final class AppSettings: ObservableObject {
         scrubSensitivity = ScrubSensitivity(rawValue: scrubRaw) ?? .medium
 
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
+
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+
+        let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
+        subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
+
+        let displayRaw = SharedStore.string(forKey: Key.subtitleDisplayMode) ?? SubtitleDisplayMode.bilingual.rawValue
+        subtitleDisplayMode = SubtitleDisplayMode(rawValue: displayRaw) ?? .bilingual
+
+        let fontRaw = SharedStore.string(forKey: Key.subtitleFontSize) ?? SubtitleFontSize.medium.rawValue
+        subtitleFontSize = SubtitleFontSize(rawValue: fontRaw) ?? .medium
+
+        let providerRaw = SharedStore.string(forKey: Key.cloudAPIProvider) ?? CloudAPIProvider.groq.rawValue
+        cloudAPIProvider = CloudAPIProvider(rawValue: providerRaw) ?? .groq
+
+        cloudAPIKey = SharedStore.string(forKey: Key.cloudAPIKey) ?? ""
+        cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? CloudAPIProvider.groq.defaultBaseURL
+        whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? CloudAPIProvider.groq.defaultWhisperModel
+        translationModel = SharedStore.string(forKey: Key.translationModel) ?? CloudAPIProvider.groq.defaultTranslationModel
+        hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
+    }
+
+    func applyProviderPreset(_ provider: CloudAPIProvider) {
+        cloudAPIProvider = provider
+        if provider != .custom {
+            cloudAPIBaseURL = provider.defaultBaseURL
+            whisperModel = provider.defaultWhisperModel
+            translationModel = provider.defaultTranslationModel
+        }
+    }
+
+    private func applyProviderDefaultsIfNeeded(previous: CloudAPIProvider) {
+        guard cloudAPIProvider != previous, cloudAPIProvider != .custom else { return }
+        cloudAPIBaseURL = cloudAPIProvider.defaultBaseURL
+        whisperModel = cloudAPIProvider.defaultWhisperModel
+        translationModel = cloudAPIProvider.defaultTranslationModel
     }
 
     func reloadFromStore() {
@@ -127,5 +225,21 @@ final class AppSettings: ObservableObject {
         let scrubRaw = SharedStore.string(forKey: Key.scrubSensitivity) ?? ScrubSensitivity.medium.rawValue
         scrubSensitivity = ScrubSensitivity(rawValue: scrubRaw) ?? .medium
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
+
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+        let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
+        subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
+        let displayRaw = SharedStore.string(forKey: Key.subtitleDisplayMode) ?? SubtitleDisplayMode.bilingual.rawValue
+        subtitleDisplayMode = SubtitleDisplayMode(rawValue: displayRaw) ?? .bilingual
+        let fontRaw = SharedStore.string(forKey: Key.subtitleFontSize) ?? SubtitleFontSize.medium.rawValue
+        subtitleFontSize = SubtitleFontSize(rawValue: fontRaw) ?? .medium
+        let providerRaw = SharedStore.string(forKey: Key.cloudAPIProvider) ?? CloudAPIProvider.groq.rawValue
+        cloudAPIProvider = CloudAPIProvider(rawValue: providerRaw) ?? .groq
+        cloudAPIKey = SharedStore.string(forKey: Key.cloudAPIKey) ?? ""
+        cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? cloudAPIProvider.defaultBaseURL
+        whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? cloudAPIProvider.defaultWhisperModel
+        translationModel = SharedStore.string(forKey: Key.translationModel) ?? cloudAPIProvider.defaultTranslationModel
+        hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
     }
 }
