@@ -13,10 +13,14 @@ struct CustomPlayerView: View {
     var streams: [VideoStream]
     var selectedStreamID: String
     var showChromeReturn: Bool
+    var upgradeOffer: VideoStream? = nil
+    var upgradeToast: String? = nil
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
     var onHandoffToMainApp: (() -> Void)?
     var onSelectStream: (VideoStream) -> Void
+    var onAcceptUpgrade: (() -> Void)? = nil
+    var onDismissUpgrade: (() -> Void)? = nil
 
     @StateObject private var pipController = PictureInPictureController()
     @State private var showSpeedMenu = false
@@ -68,6 +72,8 @@ struct CustomPlayerView: View {
                 scrubHUD
                 longPressBadge
                 resumeToast
+                upgradeToastOverlay
+                upgradeBanner
                 errorOverlay
 
                 if viewModel.showControls || viewModel.isLocked {
@@ -199,6 +205,65 @@ struct CustomPlayerView: View {
     }
 
     @ViewBuilder
+    private var upgradeToastOverlay: some View {
+        if let toast = upgradeToast {
+            VStack {
+                Spacer()
+                Text(toast)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .padding(.bottom, 110)
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private var upgradeBanner: some View {
+        if let offer = upgradeOffer {
+            VStack {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("找到更完整的主影片")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(.white)
+                        Text(offer.detailLine)
+                            .font(.system(size: 12))
+                            .foregroundColor(.white.opacity(0.82))
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Button("改播主影片") {
+                        onAcceptUpgrade?()
+                    }
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(Color.accentColor, in: Capsule())
+                    Button {
+                        onDismissUpgrade?()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(width: 28, height: 28)
+                    }
+                    .accessibilityLabel("關閉提示")
+                }
+                .padding(12)
+                .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 12)
+                .padding(.top, 56)
+                Spacer()
+            }
+        }
+    }
+
+    @ViewBuilder
     private var errorOverlay: some View {
         if let message = viewModel.errorMessage {
             VStack(spacing: 12) {
@@ -321,11 +386,18 @@ struct CustomPlayerView: View {
                 if streams.count > 1 {
                     Button {
                         showStreamPicker = true
+                        viewModel.userInteracted()
                     } label: {
-                        Image(systemName: "rectangle.stack")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 44, height: 44)
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.stack")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("來源")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .background(.white.opacity(0.14), in: Capsule())
                     }
                     .accessibilityLabel("選擇影片來源")
                 }
@@ -460,26 +532,39 @@ struct StreamPickerView: View {
     let selectedID: String
     var onPick: (VideoStream) -> Void
 
+    @State private var showAds = false
+
+    private var grouped: (primary: [VideoStream], ads: [VideoStream]) {
+        MediaURLDetector.rankedForPicker(from: streams)
+    }
+
     var body: some View {
         NavigationStack {
-            List(streams) { stream in
-                Button {
-                    onPick(stream)
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(stream.label)
-                                .foregroundColor(.primary)
-                            Text(stream.url.absoluteString)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(2)
+            List {
+                if grouped.primary.isEmpty && grouped.ads.isEmpty {
+                    Text("目前沒有可切換的來源")
+                        .foregroundColor(.secondary)
+                }
+
+                ForEach(grouped.primary) { stream in
+                    streamRow(stream)
+                }
+
+                if !grouped.ads.isEmpty {
+                    Section {
+                        if showAds {
+                            ForEach(grouped.ads) { stream in
+                                streamRow(stream)
+                            }
+                        } else {
+                            Button("顯示 \(grouped.ads.count) 個疑似廣告來源") {
+                                showAds = true
+                            }
                         }
-                        Spacer()
-                        if stream.id == selectedID {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundColor(.accentColor)
-                        }
+                    } header: {
+                        Text("疑似廣告")
+                    } footer: {
+                        Text("這些來源比較像側欄、橫幅或片頭廣告，預設不會自動播放。")
                     }
                 }
             }
@@ -487,5 +572,40 @@ struct StreamPickerView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func streamRow(_ stream: VideoStream) -> some View {
+        Button {
+            onPick(stream)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(stream.label)
+                            .foregroundColor(.primary)
+                        if stream.isAdSuspect {
+                            Text("廣告")
+                                .font(.caption2.weight(.bold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.orange, in: Capsule())
+                        }
+                    }
+                    Text(stream.detailLine)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text(stream.url.absoluteString)
+                        .font(.caption2)
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(2)
+                }
+                Spacer()
+                if stream.id == selectedID {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.accentColor)
+                }
+            }
+        }
     }
 }

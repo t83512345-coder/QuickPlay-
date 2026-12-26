@@ -6,6 +6,7 @@ import UIKit
 final class VideoStreamExtractor: NSObject, ObservableObject {
     @Published private(set) var statusText: String = "準備解析影片…"
     @Published private(set) var foundCount: Int = 0
+    @Published private(set) var liveStreams: [VideoStream] = []
 
     private var webView: WKWebView?
     private var hostView: UIView?
@@ -18,14 +19,21 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
     private var pageURL: URL?
     private var timeoutTask: Task<Void, Never>?
     private var settleTask: Task<Void, Never>?
+    private var upgradeTask: Task<Void, Never>?
     private var cancelled = false
     private var isCompleting = false
+    private var didDeliverResult = false
+    private var firstCandidateAt: Date?
+    private var lastMainFrameMeta: StreamEvidence?
+    private var lastIFrameMeta: StreamEvidence?
     private let sniffTimeout: TimeInterval
     private let settleDelay: TimeInterval
+    private let upgradeWindow: TimeInterval
 
-    init(sniffTimeout: TimeInterval = 14, settleDelay: TimeInterval = 1.6) {
+    init(sniffTimeout: TimeInterval = 14, settleDelay: TimeInterval = 2.6, upgradeWindow: TimeInterval = 6) {
         self.sniffTimeout = sniffTimeout
         self.settleDelay = settleDelay
+        self.upgradeWindow = upgradeWindow
         super.init()
     }
 
@@ -33,6 +41,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         cancelled = true
         timeoutTask?.cancel()
         settleTask?.cancel()
+        upgradeTask?.cancel()
         finish(.failure(ExtractionError.cancelled))
         tearDownWebView()
     }
@@ -41,10 +50,15 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         attachmentView = host
         cancelled = false
         isCompleting = false
+        didDeliverResult = false
         collected.removeAll()
+        liveStreams = []
         drmDetected = false
         pageTitle = url.host ?? url.absoluteString
         pageURL = url
+        firstCandidateAt = nil
+        lastMainFrameMeta = nil
+        lastIFrameMeta = nil
         headers = PlaybackHeaders(
             referer: url.absoluteString,
             origin: originString(for: url),
@@ -175,12 +189,41 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
 
     private func scheduleSettleIfNeeded() {
         guard !collected.isEmpty else { return }
+        if firstCandidateAt == nil {
+            firstCandidateAt = Date()
+        }
         settleTask?.cancel()
         settleTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64((self?.settleDelay ?? 1.6) * 1_000_000_000))
+            try? await Task.sleep(nanoseconds: UInt64((self?.settleDelay ?? 2.6) * 1_000_000_000))
             guard !Task.isCancelled else { return }
-            await self?.completeFromCollected(timedOut: false)
+            await self?.handleSettleWindow()
         }
+    }
+
+    private func handleSettleWindow() async {
+        guard continuation != nil else { return }
+        let ranked = MediaURLDetector.preferredStreams(from: rankedCollectedStreams())
+        guard let best = ranked.first else { return }
+
+        if best.isHighConfidence {
+            await completeFromCollected(timedOut: false)
+            return
+        }
+
+        let elapsed = Date().timeIntervalSince(firstCandidateAt ?? Date())
+        if best.isLowConfidence {
+            statusText = "已略過可能的廣告影片，繼續尋找主影片…"
+            if elapsed < sniffTimeout - 0.4 {
+                scheduleSettleIfNeeded()
+                return
+            }
+        } else if elapsed < settleDelay + 1.2 {
+            statusText = "正在比對主影片與其他來源…"
+            scheduleSettleIfNeeded()
+            return
+        }
+
+        await completeFromCollected(timedOut: false)
     }
 
     private func completeFromCollected(timedOut: Bool) async {
@@ -189,8 +232,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
 
         await refreshCookies()
 
-        var streams = Array(collected.values).filter { MediaURLDetector.isPlayableByAVPlayer($0.url) }
-        streams.sort { $0.score > $1.score }
+        var streams = rankedCollectedStreams()
 
         if streams.isEmpty {
             if drmDetected {
@@ -221,6 +263,14 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
             }
         }
 
+        let preferred = MediaURLDetector.preferredStreams(from: streams)
+        let ads = streams.filter { stream in
+            stream.isAdSuspect && !preferred.contains(where: { $0.id == stream.id })
+        }
+        streams = preferred + ads
+        liveStreams = streams
+        didDeliverResult = true
+
         let result = ExtractionResult(
             pageURL: pageURL,
             pageTitle: pageTitle,
@@ -229,7 +279,32 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
             drmDetected: drmDetected
         )
         finish(.success(result))
+        beginUpgradeWindow()
+    }
+
+    private func beginUpgradeWindow() {
+        upgradeTask?.cancel()
+        upgradeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((self?.upgradeWindow ?? 6) * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.finishUpgradeWindow()
+        }
+    }
+
+    private func finishUpgradeWindow() async {
+        await refreshLiveStreams()
         tearDownWebView()
+    }
+
+    private func refreshLiveStreams() async {
+        var streams = rankedCollectedStreams()
+        if streams.contains(where: { $0.kind == .hls }) {
+            streams = await filterOutFairPlay(streams)
+        }
+        let preferred = MediaURLDetector.preferredStreams(from: streams)
+        let ads = streams.filter(\.isAdSuspect)
+        liveStreams = preferred + ads.filter { ad in !preferred.contains(where: { $0.id == ad.id }) }
+        foundCount = liveStreams.filter { !$0.isAdSuspect }.count
     }
 
     private func filterOutFairPlay(_ streams: [VideoStream]) async -> [VideoStream] {
@@ -287,7 +362,13 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         }
     }
 
-    private func ingestStream(urlString: String, source: String) {
+    private func ingestStream(
+        urlString: String,
+        source: String,
+        evidence: StreamEvidence,
+        referer: String?,
+        origin: String?
+    ) {
         guard let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return
@@ -304,18 +385,111 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         }
         guard kind != .other || looksMedia else { return }
 
-        let stream = VideoStream(
-            url: url,
-            kind: kind,
-            label: MediaURLDetector.label(for: url, kind: kind),
-            source: source,
-            score: MediaURLDetector.score(for: url, kind: kind)
-        )
-        if collected[stream.id] == nil {
-            collected[stream.id] = stream
-            foundCount = collected.count
-            statusText = "已找到 \(foundCount) 個影片來源…"
+        var mergedEvidence = evidence
+        if source != "video-element" && source != "play" && source != "src-setter" {
+            if evidence.inIFrame, let lastIFrameMeta {
+                mergedEvidence.merge(lastIFrameMeta)
+            }
+        }
+
+        let existing = collected[url.absoluteString]
+        let isNew = existing == nil
+        if let current = existing {
+            var nextEvidence = current.evidence
+            nextEvidence.merge(mergedEvidence)
+            let score = MediaURLDetector.score(for: url, kind: kind, evidence: nextEvidence, source: current.source == "network" ? source : current.source)
+            let ad = MediaURLDetector.isAdSuspect(url: url, evidence: nextEvidence, score: score)
+            collected[url.absoluteString] = VideoStream(
+                url: url,
+                kind: kind,
+                label: MediaURLDetector.label(for: url, kind: kind, evidence: nextEvidence, isAdSuspect: ad),
+                source: preferredSource(current.source, source),
+                score: score,
+                evidence: nextEvidence,
+                isAdSuspect: ad,
+                referer: current.referer ?? referer,
+                origin: current.origin ?? origin
+            )
+        } else {
+            let score = MediaURLDetector.score(for: url, kind: kind, evidence: mergedEvidence, source: source)
+            let ad = MediaURLDetector.isAdSuspect(url: url, evidence: mergedEvidence, score: score)
+            collected[url.absoluteString] = VideoStream(
+                url: url,
+                kind: kind,
+                label: MediaURLDetector.label(for: url, kind: kind, evidence: mergedEvidence, isAdSuspect: ad),
+                source: source,
+                score: score,
+                evidence: mergedEvidence,
+                isAdSuspect: ad,
+                referer: referer,
+                origin: origin
+            )
+        }
+
+        publishFoundCount()
+        if didDeliverResult {
+            Task { await self.refreshLiveStreams() }
+        } else if isNew || settleTask == nil {
             scheduleSettleIfNeeded()
+        }
+    }
+
+    private func applyBlobVideoMeta(_ evidence: StreamEvidence) {
+        if evidence.inIFrame {
+            var current = lastIFrameMeta ?? .empty
+            current.merge(evidence)
+            lastIFrameMeta = current
+        } else {
+            var current = lastMainFrameMeta ?? .empty
+            current.merge(evidence)
+            lastMainFrameMeta = current
+        }
+
+        let candidates = collected.values.filter { stream in
+            stream.evidence.inIFrame == evidence.inIFrame || stream.source == "fetch" || stream.source == "xhr" || stream.source == "network"
+        }
+        guard let target = pickBlobAssociationTarget(from: Array(candidates), evidence: evidence) else { return }
+        ingestStream(
+            urlString: target.url.absoluteString,
+            source: target.source,
+            evidence: evidence,
+            referer: target.referer,
+            origin: target.origin
+        )
+    }
+
+    private func pickBlobAssociationTarget(from streams: [VideoStream], evidence: StreamEvidence) -> VideoStream? {
+        let sameFrame = streams.filter { $0.evidence.inIFrame == evidence.inIFrame || $0.evidence.frameHref == evidence.frameHref }
+        let pool = sameFrame.isEmpty ? streams : sameFrame
+        if evidence.adContext || ((evidence.duration ?? 0) > 0 && (evidence.duration ?? 0) < 45 && evidence.muted == true) {
+            return pool.filter { $0.kind == .mp4 || $0.isAdSuspect }.sorted { $0.score < $1.score }.first
+        }
+        return pool.sorted { lhs, rhs in
+            if lhs.kind == .hls && rhs.kind != .hls { return true }
+            if rhs.kind == .hls && lhs.kind != .hls { return false }
+            return lhs.score > rhs.score
+        }.first
+    }
+
+    private func preferredSource(_ current: String, _ incoming: String) -> String {
+        let rank = ["video-element": 5, "play": 4, "src-setter": 3, "fetch": 2, "xhr": 2, "network": 1]
+        return (rank[incoming] ?? 0) >= (rank[current] ?? 0) ? incoming : current
+    }
+
+    private func rankedCollectedStreams() -> [VideoStream] {
+        Array(collected.values)
+            .filter { MediaURLDetector.isPlayableByAVPlayer($0.url) }
+            .sorted { $0.score > $1.score }
+    }
+
+    private func publishFoundCount() {
+        let playable = rankedCollectedStreams()
+        let mainCount = playable.filter { !$0.isAdSuspect }.count
+        foundCount = mainCount > 0 ? mainCount : playable.count
+        if playable.contains(where: { $0.isAdSuspect }) && mainCount == 0 {
+            statusText = "找到可能的廣告影片，繼續尋找主影片…"
+        } else if foundCount > 0 {
+            statusText = "已找到 \(foundCount) 個影片來源…"
         }
     }
 
@@ -330,6 +504,8 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
     }
 
     private func tearDownWebView() {
+        upgradeTask?.cancel()
+        upgradeTask = nil
         webView?.stopLoading()
         webView?.navigationDelegate = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: StreamSnifferScript.handlerName)
@@ -355,6 +531,42 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         }
         return "\(scheme)://\(host)"
     }
+
+    private func evidence(from body: [String: Any]) -> StreamEvidence {
+        StreamEvidence(
+            renderedWidth: doubleValue(body["width"]),
+            renderedHeight: doubleValue(body["height"]),
+            videoWidth: doubleValue(body["videoWidth"]),
+            videoHeight: doubleValue(body["videoHeight"]),
+            duration: doubleValue(body["duration"]),
+            muted: boolValue(body["muted"]),
+            loop: boolValue(body["loop"]),
+            autoplay: boolValue(body["autoplay"]),
+            controls: boolValue(body["controls"]),
+            adContext: boolValue(body["adContext"]) ?? false,
+            inIFrame: boolValue(body["inIFrame"]) ?? false,
+            frameHref: body["frameHref"] as? String
+        )
+    }
+
+    private func doubleValue(_ raw: Any?) -> Double? {
+        if let value = raw as? Double { return value }
+        if let value = raw as? Int { return Double(value) }
+        if let value = raw as? NSNumber { return value.doubleValue }
+        if let value = raw as? String { return Double(value) }
+        return nil
+    }
+
+    private func boolValue(_ raw: Any?) -> Bool? {
+        if let value = raw as? Bool { return value }
+        if let value = raw as? NSNumber { return value.boolValue }
+        if let value = raw as? String {
+            let lowered = value.lowercased()
+            if ["true", "1", "yes"].contains(lowered) { return true }
+            if ["false", "0", "no"].contains(lowered) { return false }
+        }
+        return nil
+    }
 }
 
 extension VideoStreamExtractor: WKScriptMessageHandler {
@@ -372,28 +584,43 @@ extension VideoStreamExtractor: WKScriptMessageHandler {
         case "stream":
             if let url = body["url"] as? String {
                 let kind = body["kind"] as? String ?? "network"
-                ingestStream(urlString: url, source: kind)
+                ingestStream(
+                    urlString: url,
+                    source: kind,
+                    evidence: evidence(from: body),
+                    referer: (body["frameHref"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                    origin: (body["frameOrigin"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                )
             }
+        case "video-meta":
+            applyBlobVideoMeta(evidence(from: body))
         case "drm":
             drmDetected = true
             statusText = "偵測到受保護的播放器…"
         case "context":
-            if let title = body["title"] as? String, !title.isEmpty {
-                pageTitle = title
-            }
-            if let referer = body["referer"] as? String, !referer.isEmpty {
-                headers.referer = referer
-            } else if let href = body["href"] as? String {
-                headers.referer = href
-            }
-            if let origin = body["origin"] as? String, !origin.isEmpty {
-                headers.origin = origin
-            }
-            if let cookie = body["cookie"] as? String, !cookie.isEmpty {
-                headers.cookie = cookie
-            }
-            if let ua = body["userAgent"] as? String, !ua.isEmpty {
-                headers.userAgent = ua
+            let inIFrame = boolValue(body["inIFrame"]) ?? false
+            if !inIFrame {
+                if let title = body["title"] as? String, !title.isEmpty {
+                    pageTitle = title
+                }
+                if let referer = body["referer"] as? String, !referer.isEmpty {
+                    headers.referer = referer
+                } else if let href = body["href"] as? String {
+                    headers.referer = href
+                }
+                if let origin = body["origin"] as? String, !origin.isEmpty {
+                    headers.origin = origin
+                }
+                if let cookie = body["cookie"] as? String, !cookie.isEmpty {
+                    headers.cookie = cookie
+                }
+                if let ua = body["userAgent"] as? String, !ua.isEmpty {
+                    headers.userAgent = ua
+                }
+            } else if let cookie = body["cookie"] as? String, !cookie.isEmpty {
+                if headers.cookie?.isEmpty ?? true {
+                    headers.cookie = cookie
+                }
             }
         default:
             break
@@ -404,7 +631,7 @@ extension VideoStreamExtractor: WKScriptMessageHandler {
 extension VideoStreamExtractor: WKNavigationDelegate {
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task { @MainActor in
-            self.statusText = self.collected.isEmpty ? "頁面已載入，持續尋找影片…" : "已找到 \(self.foundCount) 個影片來源…"
+            self.statusText = self.collected.isEmpty ? "頁面已載入，持續尋找影片…" : self.statusText
             if let title = webView.title, !title.isEmpty {
                 self.pageTitle = title
             }

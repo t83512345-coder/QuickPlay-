@@ -15,19 +15,25 @@ final class PlaybackCoordinator: ObservableObject {
     @Published var extraction: ExtractionResult?
     @Published var selectedStream: VideoStream?
     @Published var request: PlaybackRequest?
+    @Published var upgradeOffer: VideoStream?
+    @Published var upgradeToast: String?
 
     let extractor = VideoStreamExtractor()
     let playerModel = PlayerViewModel()
 
     private var extractTask: Task<Void, Never>?
+    private var liveWatchTask: Task<Void, Never>?
     weak var hostView: UIView?
 
     func start(_ request: PlaybackRequest) {
         self.request = request
         extraction = nil
         selectedStream = nil
+        upgradeOffer = nil
+        upgradeToast = nil
         phase = .extracting
         extractTask?.cancel()
+        liveWatchTask?.cancel()
         extractTask = Task { [weak self] in
             await self?.runExtraction(request)
         }
@@ -36,20 +42,36 @@ final class PlaybackCoordinator: ObservableObject {
     func cancelExtraction() {
         extractor.cancel()
         extractTask?.cancel()
+        liveWatchTask?.cancel()
         phase = .failed(ExtractionError.cancelled.errorDescription ?? "已取消載入。")
     }
 
     func play(_ stream: VideoStream) {
         guard let extraction, let request else { return }
         selectedStream = stream
+        upgradeOffer = nil
         phase = .playing
         playerModel.load(
             pageURL: request.pageURL,
             stream: stream,
-            headers: extraction.headers,
+            headers: extraction.headers.applying(stream: stream),
             title: extraction.pageTitle,
             startAt: request.startAt
         )
+    }
+
+    func acceptUpgrade() {
+        guard let upgradeOffer else { return }
+        play(upgradeOffer)
+        upgradeToast = "已改播主影片"
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            self?.upgradeToast = nil
+        }
+    }
+
+    func dismissUpgrade() {
+        upgradeOffer = nil
     }
 
     func retry() {
@@ -59,6 +81,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     func shutdown() {
         extractTask?.cancel()
+        liveWatchTask?.cancel()
         extractor.cancel()
         playerModel.teardown()
         phase = .idle
@@ -69,7 +92,9 @@ final class PlaybackCoordinator: ObservableObject {
             let result = try await extractor.extract(from: request.pageURL, attachingTo: hostView)
             guard !Task.isCancelled else { return }
             extraction = result
-            if result.streams.count > 1 {
+            startWatchingLiveStreams()
+            let visible = result.playableStreams
+            if visible.count > 1 {
                 selectedStream = result.bestStream
                 phase = .picking
             } else if let best = result.bestStream {
@@ -84,6 +109,40 @@ final class PlaybackCoordinator: ObservableObject {
         } catch {
             if Task.isCancelled { return }
             phase = .failed(error.localizedDescription)
+        }
+    }
+
+    private func startWatchingLiveStreams() {
+        liveWatchTask?.cancel()
+        liveWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                self?.applyLiveStreams()
+            }
+        }
+    }
+
+    private func applyLiveStreams() {
+        let live = extractor.liveStreams
+        guard !live.isEmpty, var extraction else { return }
+        if live.map(\.id) != extraction.streams.map(\.id) || live.map(\.score) != extraction.streams.map(\.score) {
+            extraction.streams = live
+            self.extraction = extraction
+        }
+
+        guard phase == .playing, let current = selectedStream else { return }
+        guard let best = extraction.bestStream, best.id != current.id else { return }
+        guard best.score >= current.score + 120 else { return }
+
+        if current.isLowConfidence || current.isAdSuspect {
+            play(best)
+            upgradeToast = "已改播主影片"
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                self?.upgradeToast = nil
+            }
+        } else if upgradeOffer?.id != best.id {
+            upgradeOffer = best
         }
     }
 }
@@ -157,6 +216,8 @@ private struct PlaybackFlowContent: View {
                         streams: extraction.streams,
                         selectedStreamID: stream.id,
                         showChromeReturn: settings.showChromeReturnButton,
+                        upgradeOffer: coordinator.upgradeOffer,
+                        upgradeToast: coordinator.upgradeToast,
                         onClose: {
                             coordinator.shutdown()
                             onClose()
@@ -172,6 +233,12 @@ private struct PlaybackFlowContent: View {
                         },
                         onSelectStream: { stream in
                             coordinator.play(stream)
+                        },
+                        onAcceptUpgrade: {
+                            coordinator.acceptUpgrade()
+                        },
+                        onDismissUpgrade: {
+                            coordinator.dismissUpgrade()
                         }
                     )
                 }
@@ -189,13 +256,14 @@ private struct PlaybackFlowContent: View {
     }
 
     private var streamChoice: some View {
-        ZStack {
+        let grouped = MediaURLDetector.rankedForPicker(from: coordinator.extraction?.streams ?? [])
+        return ZStack {
             Color.black.ignoresSafeArea()
             VStack(alignment: .leading, spacing: 16) {
                 Text("找到多個影片來源")
                     .font(.title3.weight(.semibold))
                     .foregroundColor(.white)
-                Text("已自動選取最佳來源，你也可以改選其他畫質或串流。")
+                Text("已自動選取最可能的主影片。側欄或橫幅廣告會排在後面，你也可以改選其他來源。")
                     .font(.subheadline)
                     .foregroundColor(.white.opacity(0.8))
 
@@ -205,11 +273,14 @@ private struct PlaybackFlowContent: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("播放最佳來源")
+                                Text("播放主影片")
                                     .font(.headline)
                                 Text(best.label)
                                     .font(.caption)
                                     .opacity(0.85)
+                                Text(best.detailLine)
+                                    .font(.caption2)
+                                    .opacity(0.75)
                             }
                             Spacer()
                             Image(systemName: "play.fill")
@@ -222,25 +293,16 @@ private struct PlaybackFlowContent: View {
 
                 ScrollView {
                     VStack(spacing: 10) {
-                        ForEach(coordinator.extraction?.streams ?? []) { stream in
-                            Button {
-                                coordinator.play(stream)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(stream.label)
-                                            .foregroundColor(.white)
-                                        Text(stream.url.host ?? stream.url.absoluteString)
-                                            .font(.caption)
-                                            .foregroundColor(.white.opacity(0.65))
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "chevron.right")
-                                        .foregroundColor(.white.opacity(0.6))
-                                }
-                                .padding()
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        ForEach(grouped.primary) { stream in
+                            streamChoiceRow(stream)
+                        }
+                        if !grouped.ads.isEmpty {
+                            Text("疑似廣告來源")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(.orange.opacity(0.95))
+                                .padding(.top, 6)
+                            ForEach(grouped.ads) { stream in
+                                streamChoiceRow(stream)
                             }
                         }
                     }
@@ -251,6 +313,28 @@ private struct PlaybackFlowContent: View {
                     .frame(maxWidth: .infinity)
             }
             .padding(20)
+        }
+    }
+
+    private func streamChoiceRow(_ stream: VideoStream) -> some View {
+        Button {
+            coordinator.play(stream)
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(stream.label)
+                        .foregroundColor(.white)
+                    Text(stream.detailLine)
+                        .font(.caption)
+                        .foregroundColor(stream.isAdSuspect ? .orange.opacity(0.9) : .white.opacity(0.65))
+                        .lineLimit(2)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .foregroundColor(.white.opacity(0.6))
+            }
+            .padding()
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 }

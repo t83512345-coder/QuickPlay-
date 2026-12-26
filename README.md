@@ -188,7 +188,7 @@ git push -u origin main
 - 必須登入、且登入狀態只存在 Chrome Cookie 裡的網站（QuickPlay 讀不到 Chrome 的 Cookie）
 - 只用特殊加密或 blob / MSE、又沒有露出 m3u8 / mp4 網址的播放器
 
-若找到多個來源，播放前或播放中都可以改選。
+若頁面旁邊有小型、靜音循環或片長很短的廣告影片，QuickPlay 會先略過它們，並繼續尋找主影片（包含 iframe 裡的播放器與 HLS `.m3u8`）。若找到多個來源，播放前或播放中都可以改選；疑似廣告會標示出來，預設不會自動播放。
 
 ---
 
