@@ -13,7 +13,8 @@ struct MainPlayerScreen: View {
             onReturnToChrome: {
                 ChromeLauncher.returnToChrome(from: nil)
             },
-            onHandoffToMainApp: nil
+            onHandoffToMainApp: nil,
+            onGoHome: onClose
         )
         .ignoresSafeArea()
     }

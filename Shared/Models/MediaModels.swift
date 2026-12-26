@@ -548,4 +548,7 @@ struct PlaybackRequest: Equatable {
     var pageURL: URL
     var startAt: Double?
     var source: String
+    var enableAISubtitles: Bool = false
+    var preferredStreamURL: URL? = nil
+    var referer: String? = nil
 }

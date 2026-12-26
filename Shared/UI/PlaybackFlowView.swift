@@ -51,10 +51,14 @@ final class PlaybackCoordinator: ObservableObject {
         selectedStream = stream
         upgradeOffer = nil
         phase = .playing
+        var headers = extraction.headers.applying(stream: stream)
+        if let referer = request.referer, !referer.isEmpty {
+            headers.referer = referer
+        }
         playerModel.load(
             pageURL: request.pageURL,
             stream: stream,
-            headers: extraction.headers.applying(stream: stream),
+            headers: headers,
             title: extraction.pageTitle,
             startAt: request.startAt
         )
@@ -93,6 +97,22 @@ final class PlaybackCoordinator: ObservableObject {
             guard !Task.isCancelled else { return }
             extraction = result
             startWatchingLiveStreams()
+            if let preferred = request.preferredStreamURL,
+               let match = result.streams.first(where: { $0.url == preferred }) {
+                play(match)
+                return
+            }
+            if let preferred = request.preferredStreamURL, MediaURLDetector.isPlayableByAVPlayer(preferred) {
+                let kind = MediaURLDetector.kind(for: preferred)
+                play(VideoStream(
+                    url: preferred,
+                    kind: kind,
+                    label: MediaURLDetector.label(for: preferred, kind: kind),
+                    source: "handoff",
+                    score: 999
+                ))
+                return
+            }
             let visible = result.playableStreams
             if visible.count > 1 {
                 selectedStream = result.bestStream
@@ -154,7 +174,8 @@ struct PlaybackFlowView: View {
     var hostKind: PlayerHostKind
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
-    var onHandoffToMainApp: ((Double) -> Void)?
+    var onHandoffToMainApp: ((Double, Bool) -> Void)?
+    var onGoHome: (() -> Void)? = nil
 
     var body: some View {
         PlaybackFlowContent(
@@ -164,7 +185,8 @@ struct PlaybackFlowView: View {
             hostKind: hostKind,
             onClose: onClose,
             onReturnToChrome: onReturnToChrome,
-            onHandoffToMainApp: onHandoffToMainApp
+            onHandoffToMainApp: onHandoffToMainApp,
+            onGoHome: onGoHome
         )
     }
 }
@@ -179,7 +201,8 @@ private struct PlaybackFlowContent: View {
     var hostKind: PlayerHostKind
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
-    var onHandoffToMainApp: ((Double) -> Void)?
+    var onHandoffToMainApp: ((Double, Bool) -> Void)?
+    var onGoHome: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -218,6 +241,7 @@ private struct PlaybackFlowContent: View {
                         showChromeReturn: settings.showChromeReturnButton,
                         upgradeOffer: coordinator.upgradeOffer,
                         upgradeToast: coordinator.upgradeToast,
+                        enableAISubtitlesOnAppear: request.enableAISubtitles,
                         onClose: {
                             coordinator.shutdown()
                             onClose()
@@ -226,10 +250,18 @@ private struct PlaybackFlowContent: View {
                             coordinator.playerModel.persistProgress()
                             onReturnToChrome()
                         },
-                        onHandoffToMainApp: onHandoffToMainApp == nil ? nil : {
+                        onHandoffToMainApp: onHandoffToMainApp == nil ? nil : { enableAI in
                             let time = coordinator.playerModel.currentTime
                             coordinator.playerModel.persistProgress()
-                            onHandoffToMainApp?(time)
+                            onHandoffToMainApp?(time, enableAI)
+                        },
+                        onGoHome: {
+                            coordinator.shutdown()
+                            if let onGoHome {
+                                onGoHome()
+                            } else {
+                                onClose()
+                            }
                         },
                         onSelectStream: { stream in
                             coordinator.play(stream)

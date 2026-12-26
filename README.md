@@ -20,6 +20,11 @@ QuickPlay 是一款給自己用的 iPhone 影片播放器。你可以在 Chrome 
   - 長按：暫時加速（預設 2.0x）。
   - 底部有大面積進度條、播放速度、鎖定、旋轉、來源選擇。
   - 自動記住每個網址的播放進度。
+- **AI 字幕與翻譯**（V2）
+  - 播放器底部可點 **AI字幕** 開關。預設使用 iOS 內建免費語音辨識，並在 iOS 18 以上用系統翻譯轉成繁體中文。
+  - 也可改用 Groq / OpenAI / 自訂 OpenAI 相容 API 做高精度辨識與翻譯。
+  - 支援雙語、僅繁中、僅原文；字幕會在控制列出現時自動上移，避免擋住進度條。
+  - HLS 若無法即時擷取音訊，會自動改下載片段解碼。Action Extension 因記憶體限制，會請你改開完整模式並自動開啟字幕。
 - 介面為繁體中文。
 
 ---
@@ -163,6 +168,7 @@ git push -u origin main
 | 長按 | 暫時加速，放開後恢復原本速度 |
 | 底部進度條 | 至少 44pt 高度，方便手指拖曳 |
 | 鎖定 | 避免誤觸快轉或滑動 |
+| AI字幕 | 點一下開關 AI 字幕；長按或點旁邊選項可切換語言、引擎與顯示方式 |
 | 左上角關閉 / ← Chrome | 離開播放器。請用這個按鈕，不要靠下滑關閉 |
 
 ---
@@ -174,6 +180,8 @@ git push -u origin main
 - 長按加速倍率：1.5x、2.0x、3.0x
 - 水平滑動靈敏度：低、中、高
 - 是否顯示返回 Chrome 按鈕
+- AI 字幕與翻譯：預設引擎、來源語言（預設英文，日文緊接在旁）、顯示方式（預設雙語）、字幕大小、HLS 音訊備援
+- 高精度 API：Groq / OpenAI / 自訂 Base URL、API Key、Whisper 與翻譯模型
 
 ---
 
@@ -214,7 +222,7 @@ open QuickPlay.xcodeproj
 ```
 QuickPlay/                 主 App（首頁、設定、完整播放、PiP、返回 Chrome）
 QuickPlayAction/           Chrome 分享選單用的 Action Extension
-Shared/                    兩邊共用：設定儲存、影片解析、手勢播放器
+Shared/                    兩邊共用：設定儲存、影片解析、手勢播放器、AI 字幕
 project.yml                XcodeGen 專案定義
 .github/workflows/build-ipa.yml
 ```
@@ -225,6 +233,8 @@ project.yml                XcodeGen 專案定義
 - URL Scheme：`quickplay://play?url=<編碼後網址>&source=chrome`
 - 主 App 可查詢 `googlechrome`、`googlechromes`
 - 允許 HTTP 串流（`NSAllowsArbitraryLoads`）
+- 語音辨識權限說明：`NSSpeechRecognitionUsageDescription`
+- 版本：2.0.0（Bundle ID 維持不變，可覆蓋安裝）
 - Extension 內不呼叫 `UIApplication.shared`，改走 responder chain 開啟網址
 
 ---

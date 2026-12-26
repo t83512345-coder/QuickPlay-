@@ -15,18 +15,23 @@ struct CustomPlayerView: View {
     var showChromeReturn: Bool
     var upgradeOffer: VideoStream? = nil
     var upgradeToast: String? = nil
+    var enableAISubtitlesOnAppear: Bool = false
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
-    var onHandoffToMainApp: (() -> Void)?
+    var onHandoffToMainApp: ((Bool) -> Void)?
+    var onGoHome: (() -> Void)? = nil
     var onSelectStream: (VideoStream) -> Void
     var onAcceptUpgrade: (() -> Void)? = nil
     var onDismissUpgrade: (() -> Void)? = nil
 
     @StateObject private var pipController = PictureInPictureController()
+    @StateObject private var subtitleSession = SubtitleSession()
     @State private var showSpeedMenu = false
     @State private var showStreamPicker = false
+    @State private var showSubtitleSheet = false
     @State private var isLandscape = false
     @State private var sceneView: UIView?
+    @State private var didAutoEnableSubtitles = false
     @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
@@ -102,6 +107,11 @@ struct CustomPlayerView: View {
                 upgradeToastOverlay
                 upgradeBanner
                 errorOverlay
+                SubtitleOverlayView(
+                    session: subtitleSession,
+                    controlsVisible: viewModel.showControls || viewModel.isLocked
+                )
+                AppleTranslationHost(session: subtitleSession)
 
                 if viewModel.showControls || viewModel.isLocked {
                     controlsOverlay(size: geo.size)
@@ -110,9 +120,22 @@ struct CustomPlayerView: View {
             .statusBarHidden(true)
             .onAppear {
                 viewModel.userInteracted()
+                bindSubtitles()
+                autoEnableSubtitlesIfNeeded()
             }
             .onDisappear {
+                subtitleSession.stop()
                 restorePortrait()
+            }
+            .onChange(of: viewModel.playbackGeneration) { _ in
+                subtitleSession.playbackDidReset(
+                    player: viewModel.player,
+                    streamURL: viewModel.streamURL,
+                    headers: viewModel.headers
+                )
+            }
+            .onChange(of: viewModel.currentTime) { time in
+                subtitleSession.tick(currentTime: time, isPlaying: viewModel.isPlaying)
             }
             .confirmationDialog("播放速度", isPresented: $showSpeedMenu, titleVisibility: .visible) {
                 ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0], id: \.self) { speed in
@@ -127,6 +150,23 @@ struct CustomPlayerView: View {
                     showStreamPicker = false
                     onSelectStream(stream)
                 }
+            }
+            .sheet(isPresented: $showSubtitleSheet) {
+                SubtitleControlSheet {
+                    showSubtitleSheet = false
+                    viewModel.userInteracted()
+                }
+            }
+            .sheet(isPresented: $subtitleSession.showHandoffPrompt) {
+                SubtitleHandoffSheet(
+                    onHandoff: {
+                        subtitleSession.showHandoffPrompt = false
+                        onHandoffToMainApp?(true)
+                    },
+                    onCancel: {
+                        subtitleSession.showHandoffPrompt = false
+                    }
+                )
             }
         }
         .background(Color.black)
@@ -360,6 +400,20 @@ struct CustomPlayerView: View {
             }
             .accessibilityLabel(hostKind == .mainApp && showChromeReturn ? "返回 Chrome" : "關閉")
 
+            Button {
+                subtitleSession.stop()
+                viewModel.teardown()
+                onGoHome?()
+            } label: {
+                Label("首頁", systemImage: "house")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+            .accessibilityLabel("回 QuickPlay 首頁")
+
             Text(viewModel.videoTitle)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.white)
@@ -483,16 +537,34 @@ struct CustomPlayerView: View {
                 }
                 .accessibilityLabel("鎖定手勢")
 
+                subtitleHUDButton
+
                 Spacer()
 
-                if hostKind == .actionExtension, let onHandoffToMainApp {
-                    Button(action: onHandoffToMainApp) {
-                        Text("完整模式")
-                            .font(.system(size: 13, weight: .semibold))
+                if hostKind == .actionExtension {
+                    Button {
+                        settings.extensionLaunchMode = settings.extensionLaunchMode == .mainApp ? .actionExtension : .mainApp
+                    } label: {
+                        Text(settings.extensionLaunchMode == .mainApp ? "主App開" : "直開")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10)
                             .frame(height: 36)
-                            .background(Color.accentColor.opacity(0.95), in: Capsule())
+                            .background(.white.opacity(0.14), in: Capsule())
+                    }
+                    .accessibilityLabel("預設用主App開")
+
+                    if let onHandoffToMainApp {
+                        Button {
+                            onHandoffToMainApp(false)
+                        } label: {
+                            Text("完整模式")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(Color.accentColor.opacity(0.95), in: Capsule())
+                        }
                     }
                 }
             }
@@ -548,6 +620,65 @@ struct CustomPlayerView: View {
             }
             .font(.system(size: 12, weight: .medium, design: .rounded))
             .foregroundColor(.white.opacity(0.9))
+        }
+    }
+
+    private var subtitleHUDButton: some View {
+        HStack(spacing: 6) {
+            Button {
+                subtitleSession.toggle()
+                viewModel.userInteracted()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "captions.bubble")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("AI字幕")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 36)
+                .background(
+                    (subtitleSession.isEnabled ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.14)),
+                    in: Capsule()
+                )
+            }
+            .accessibilityLabel(subtitleSession.isEnabled ? "關閉 AI 字幕" : "開啟 AI 字幕")
+            .simultaneousGesture(
+                LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    showSubtitleSheet = true
+                    viewModel.userInteracted()
+                }
+            )
+
+            Button {
+                showSubtitleSheet = true
+                viewModel.userInteracted()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 32, height: 36)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .accessibilityLabel("AI 字幕選項")
+        }
+    }
+
+    private func bindSubtitles() {
+        subtitleSession.bind(
+            player: viewModel.player,
+            streamURL: viewModel.streamURL,
+            headers: viewModel.headers
+        )
+    }
+
+    private func autoEnableSubtitlesIfNeeded() {
+        guard enableAISubtitlesOnAppear, !didAutoEnableSubtitles else { return }
+        didAutoEnableSubtitles = true
+        Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            await subtitleSession.start()
         }
     }
 

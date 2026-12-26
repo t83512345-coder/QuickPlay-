@@ -16,7 +16,7 @@ struct ActionRootView: View {
             if let pageURL {
                 if let handoffMessage {
                     PlaybackErrorView(message: handoffMessage, onRetry: nil, onClose: onClose)
-                } else if settings.launchMode == .mainApp && !didRoute {
+                } else if settings.effectiveLaunchMode == .mainApp && !didRoute {
                     LoadingHUDView(
                         title: "正在開啟完整模式",
                         detail: "即將跳轉 QuickPlay 主 App…",
@@ -30,8 +30,11 @@ struct ActionRootView: View {
                         hostKind: .actionExtension,
                         onClose: onClose,
                         onReturnToChrome: onClose,
-                        onHandoffToMainApp: { timestamp in
-                            handoffToMainApp(pageURL: pageURL, timestamp: timestamp)
+                        onHandoffToMainApp: { timestamp, enableAI in
+                            handoffToMainApp(pageURL: pageURL, timestamp: timestamp, enableAISubtitles: enableAI)
+                        },
+                        onGoHome: {
+                            openHomeInMainApp()
                         }
                     )
                 }
@@ -52,18 +55,32 @@ struct ActionRootView: View {
     private func openMainAppIfNeeded() {
         guard !didRoute, let pageURL else { return }
         didRoute = true
-        handoffToMainApp(pageURL: pageURL, timestamp: nil)
+        handoffToMainApp(pageURL: pageURL, timestamp: nil, enableAISubtitles: false)
     }
 
-    private func handoffToMainApp(pageURL: URL, timestamp: Double?) {
-        guard let deepLink = DeepLink.playURL(for: pageURL, timestamp: timestamp, source: "chrome") else {
+    private func handoffToMainApp(pageURL: URL, timestamp: Double?, enableAISubtitles: Bool) {
+        guard let deepLink = DeepLink.playURL(
+            for: pageURL,
+            timestamp: timestamp,
+            source: "chrome",
+            enableAISubtitles: enableAISubtitles
+        ) else {
             handoffMessage = "無法建立主 App 連結。"
             return
         }
+        openMainApp(deepLink)
+    }
 
-        // Action Extensions cannot use NSExtensionContext.open (Today widgets only).
-        // Walk the responder chain so the host can open quickplay:// without UIApplication.shared.
-        URLOpening.open(deepLink, from: hostController) { opened in
+    private func openHomeInMainApp() {
+        guard let deepLink = DeepLink.homeURL() else {
+            onClose()
+            return
+        }
+        openMainApp(deepLink)
+    }
+
+    private func openMainApp(_ deepLink: URL) {
+        URLOpening.open(deepLink, from: hostController, extensionContext: extensionContext) { opened in
             DispatchQueue.main.async {
                 if opened {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
