@@ -20,19 +20,21 @@ final class PlayerAudioTap: @unchecked Sendable {
     }
 
     @MainActor
-    @discardableResult
-    func attach(to item: AVPlayerItem) async -> Bool {
+    func attach(to item: AVPlayerItem) async -> String? {
         detach(from: item)
         didReceiveBuffer = false
 
-        let asset = await item.asset
-        let tracks: [AVAssetTrack]
-        do {
-            tracks = try await asset.loadTracks(withMediaType: .audio)
-        } catch {
-            return false
+        let ready = await waitUntilReady(item)
+        if item.status == .failed {
+            return item.error?.localizedDescription ?? "播放器尚未就緒，無法擷取音訊。"
         }
-        guard let audioTrack = tracks.first else { return false }
+        if !ready {
+            return "播放器尚未進入可播放狀態，暫時無法辨識音軌。"
+        }
+
+        guard let audioTrack = await waitForAudioTrack(item) else {
+            return "無音訊軌道"
+        }
 
         var callbacks = MTAudioProcessingTapCallbacks(
             version: kMTAudioProcessingTapCallbacksVersion_0,
@@ -54,7 +56,7 @@ final class PlayerAudioTap: @unchecked Sendable {
             kMTAudioProcessingTapCreationFlag_PostEffects,
             &created
         )
-        guard status == noErr, let created else { return false }
+        guard status == noErr, let created else { return "無法建立即時音訊擷取。" }
         let retained = created
         #else
         var created: Unmanaged<MTAudioProcessingTap>?
@@ -64,7 +66,7 @@ final class PlayerAudioTap: @unchecked Sendable {
             kMTAudioProcessingTapCreationFlag_PostEffects,
             &created
         )
-        guard status == noErr, let created else { return false }
+        guard status == noErr, let created else { return "無法建立即時音訊擷取。" }
         let retained = created.takeRetainedValue()
         #endif
 
@@ -74,7 +76,40 @@ final class PlayerAudioTap: @unchecked Sendable {
         mix.inputParameters = [params]
         item.audioMix = mix
         tap = retained
-        return true
+        return nil
+    }
+
+    @MainActor
+    private func waitUntilReady(_ item: AVPlayerItem) async -> Bool {
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            switch item.status {
+            case .readyToPlay:
+                return true
+            case .failed:
+                return false
+            default:
+                try? await Task.sleep(nanoseconds: 120_000_000)
+            }
+        }
+        return item.status == .readyToPlay
+    }
+
+    @MainActor
+    private func waitForAudioTrack(_ item: AVPlayerItem) async -> AVAssetTrack? {
+        let deadline = Date().addingTimeInterval(4)
+        while Date() < deadline {
+            let asset = await item.asset
+            if let track = try? await asset.loadTracks(withMediaType: .audio).first {
+                return track
+            }
+            if let track = item.tracks.compactMap(\.assetTrack).first(where: { $0.mediaType == .audio }) {
+                return track
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        let asset = await item.asset
+        return try? await asset.loadTracks(withMediaType: .audio).first
     }
 
     @MainActor

@@ -18,6 +18,22 @@ enum CloudSubtitleClient {
         language: String?,
         settings: AppSettings
     ) async throws -> WhisperTranscript {
+        try await transcribe(
+            fileData: wavData,
+            fileName: "chunk.wav",
+            mimeType: "audio/wav",
+            language: language,
+            settings: settings
+        )
+    }
+
+    static func transcribe(
+        fileData: Data,
+        fileName: String,
+        mimeType: String,
+        language: String?,
+        settings: AppSettings
+    ) async throws -> WhisperTranscript {
         let endpoint = try makeURL(base: settings.resolvedAPIBaseURL, path: "audio/transcriptions")
         let apiKey = settings.cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw SubtitleRuntimeError.missingAPIKey }
@@ -30,7 +46,9 @@ enum CloudSubtitleClient {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = multipartBody(
             boundary: boundary,
-            wavData: wavData,
+            fileData: fileData,
+            fileName: fileName,
+            mimeType: mimeType,
             model: settings.whisperModel,
             language: language
         )
@@ -112,7 +130,14 @@ enum CloudSubtitleClient {
         throw SubtitleRuntimeError.network("API 錯誤（\(http.statusCode)）：\(snippet)")
     }
 
-    private static func multipartBody(boundary: String, wavData: Data, model: String, language: String?) -> Data {
+    private static func multipartBody(
+        boundary: String,
+        fileData: Data,
+        fileName: String,
+        mimeType: String,
+        model: String,
+        language: String?
+    ) -> Data {
         var body = Data()
         func append(_ string: String) {
             body.append(contentsOf: string.utf8)
@@ -133,9 +158,9 @@ enum CloudSubtitleClient {
         }
 
         append("--\(boundary)\r\n")
-        append("Content-Disposition: form-data; name=\"file\"; filename=\"chunk.wav\"\r\n")
-        append("Content-Type: audio/wav\r\n\r\n")
-        body.append(wavData)
+        append("Content-Disposition: form-data; name=\"file\"; filename=\"\(fileName)\"\r\n")
+        append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(fileData)
         append("\r\n--\(boundary)--\r\n")
         return body
     }

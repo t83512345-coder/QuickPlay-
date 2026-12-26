@@ -227,7 +227,7 @@ enum SubtitleRuntimeError: LocalizedError {
         case .missingBaseURL:
             return "請先在設定填入自訂 API 的 Base URL。"
         case .drmProtected:
-            return "此串流受 DRM 保護，無法擷取音訊製作 AI 字幕。"
+            return "加密串流（DRM/FairPlay），無法擷取音訊。"
         case .audioUnavailable(let message):
             return message
         case .network(let message):

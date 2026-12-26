@@ -6,22 +6,61 @@ struct ExtractedAudioWindow {
     var buffer: AVAudioPCMBuffer
     var start: Double
     var duration: Double
+    var fileURL: URL?
+    var mimeType: String
+    var fileName: String
 }
 
 enum MediaAudioExtractor {
+    private static let cache = ExtractorCache()
+
     static func extractProgressiveWindow(
         url: URL,
         headers: PlaybackHeaders,
         start: Double,
         duration: Double
     ) async throws -> ExtractedAudioWindow {
-        let asset = AVURLAsset(url: url, options: headers.avURLAssetOptions)
-        if try await assetHasProtectedContent(asset) {
-            throw SubtitleRuntimeError.drmProtected
-        }
         let windowStart = max(0, start)
-        let buffer = try await readPCM(asset: asset, start: windowStart, duration: duration)
-        return ExtractedAudioWindow(buffer: buffer, start: windowStart, duration: duration)
+        do {
+            let asset = AVURLAsset(url: url, options: headers.avURLAssetOptions)
+            try await waitUntilAssetReady(asset)
+            if try await assetHasProtectedContent(asset) {
+                throw SubtitleRuntimeError.drmProtected
+            }
+            let buffer = try await readPCM(asset: asset, start: windowStart, duration: duration)
+            return ExtractedAudioWindow(
+                buffer: buffer,
+                start: windowStart,
+                duration: duration,
+                fileURL: nil,
+                mimeType: "audio/wav",
+                fileName: "chunk.wav"
+            )
+        } catch {
+            let firstError = error
+            let local: URL
+            do {
+                local = try await downloadProgressiveFile(url: url, headers: headers)
+            } catch {
+                throw SubtitleRuntimeError.audioUnavailable(
+                    "無法擷取 MP4 音訊：\(firstError.localizedDescription)；備援下載也失敗：\(error.localizedDescription)"
+                )
+            }
+            defer { try? FileManager.default.removeItem(at: local) }
+            let asset = AVURLAsset(url: local)
+            if try await assetHasProtectedContent(asset) {
+                throw SubtitleRuntimeError.drmProtected
+            }
+            let buffer = try await readPCM(asset: asset, start: windowStart, duration: duration)
+            return ExtractedAudioWindow(
+                buffer: buffer,
+                start: windowStart,
+                duration: duration,
+                fileURL: nil,
+                mimeType: "audio/wav",
+                fileName: "chunk.wav"
+            )
+        }
     }
 
     static func extractHLSWindow(
@@ -40,41 +79,142 @@ enum MediaAudioExtractor {
 
         let windowStart = max(0, start)
         let windowEnd = windowStart + max(duration, 1.2)
-        let selected = resolved.segments.filter { segment in
+        var selected = resolved.segments.filter { segment in
             segment.end > windowStart && segment.start < windowEnd
         }
-        let targets = selected.isEmpty ? Array(resolved.segments.suffix(2)) : selected
-        guard let first = targets.first else {
+        if selected.isEmpty {
+            selected = Array(resolved.segments.suffix(2))
+        }
+        guard let first = selected.first else {
             throw SubtitleRuntimeError.audioUnavailable("目前播放位置附近沒有可下載的 HLS 片段。")
         }
 
-        var media = Data()
+        var assembled = Data()
+        var usedMap = false
         if let mapURL = first.mapURL {
-            media.append(try await download(mapURL, headers: headers))
+            assembled.append(try await cachedInitSegment(mapURL, headers: headers, range: first.mapByteRange, key: first.mapKey, sequence: first.sequence))
+            usedMap = true
         }
 
-        for segment in targets {
-            var payload = try await download(segment.url, headers: headers)
-            if let key = segment.key {
-                payload = try await decryptAES128(payload, keyInfo: key, sequence: segment.sequence, headers: headers)
+        for segment in selected {
+            var payload = try await downloadSegment(segment, headers: headers)
+            if MPEGTSDemuxer.looksLikeTransportStream(payload) {
+                let demuxed = try MPEGTSDemuxer.demuxAudio(from: payload)
+                assembled.append(demuxed.data)
+            } else {
+                assembled.append(payload)
             }
-            media.append(payload)
         }
 
-        let ext = preferredExtension(for: first.url, hasMap: first.mapURL != nil)
+        let sample = try classifyAssembledAudio(assembled, firstSegment: first, usedMap: usedMap)
         let tempURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("quickplay-hls-\(UUID().uuidString).\(ext)")
-        try media.write(to: tempURL, options: .atomic)
-        defer { try? FileManager.default.removeItem(at: tempURL) }
+            .appendingPathComponent("quickplay-hls-\(UUID().uuidString).\(sample.fileExtension)")
+        try sample.data.write(to: tempURL, options: .atomic)
 
-        let asset = AVURLAsset(url: tempURL)
+        do {
+            let buffer = try await decodeFile(tempURL, start: usedMap ? max(0, windowStart - first.start) : 0, duration: duration)
+            return ExtractedAudioWindow(
+                buffer: buffer,
+                start: windowStart,
+                duration: duration,
+                fileURL: tempURL,
+                mimeType: sample.mimeType,
+                fileName: "chunk.\(sample.fileExtension)"
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
+        }
+    }
+
+    static func cleanup(_ window: ExtractedAudioWindow) {
+        if let fileURL = window.fileURL {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+    }
+
+    private static func waitUntilAssetReady(_ asset: AVURLAsset) async throws {
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            do {
+                let playable = try await asset.load(.isPlayable)
+                let tracks = try await asset.loadTracks(withMediaType: .audio)
+                if playable || !tracks.isEmpty {
+                    return
+                }
+            } catch {
+                // Keep waiting until timeout; the caller will surface the last decode error.
+            }
+            try await Task.sleep(nanoseconds: 150_000_000)
+        }
+    }
+
+    private static func downloadProgressiveFile(url: URL, headers: PlaybackHeaders) async throws -> URL {
+        let data = try await PlaybackHTTPClient.download(url, headers: headers)
+        let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
+        let local = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quickplay-prog-\(UUID().uuidString).\(ext)")
+        try data.write(to: local, options: .atomic)
+        return local
+    }
+
+    private static func decodeFile(_ url: URL, start: Double, duration: Double) async throws -> AVAudioPCMBuffer {
+        if let fileBuffer = try? readPCMWithAudioFile(url) {
+            return fileBuffer
+        }
+        let asset = AVURLAsset(url: url)
+        try await waitUntilAssetReady(asset)
         if try await assetHasProtectedContent(asset) {
             throw SubtitleRuntimeError.drmProtected
         }
+        return try await readPCM(asset: asset, start: start, duration: duration)
+    }
 
-        let localStart = max(0, windowStart - first.start)
-        let buffer = try await readPCM(asset: asset, start: localStart, duration: duration)
-        return ExtractedAudioWindow(buffer: buffer, start: windowStart, duration: duration)
+    private static func readPCMWithAudioFile(_ url: URL) throws -> AVAudioPCMBuffer {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let frameCount = AVAudioFrameCount(file.length)
+        guard frameCount > 0, let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            throw SubtitleRuntimeError.audioUnavailable("音訊檔沒有可讀取的樣本。")
+        }
+        try file.read(into: input)
+        guard let converted = AudioPCM.convertToWhisperPCM(input) else {
+            throw SubtitleRuntimeError.audioUnavailable("無法把擷取的音訊轉成辨識格式。")
+        }
+        return converted
+    }
+
+    private static func classifyAssembledAudio(
+        _ data: Data,
+        firstSegment: HLSSegment,
+        usedMap: Bool
+    ) throws -> DemuxedAudioFile {
+        if data.isEmpty {
+            throw SubtitleRuntimeError.audioUnavailable("HLS 片段沒有可用的音訊資料。")
+        }
+        if usedMap || looksLikeFMP4(data) {
+            return DemuxedAudioFile(data: data, fileExtension: "m4a", mimeType: "audio/mp4")
+        }
+        if data.count >= 2, data[0] == 0xFF, (data[1] & 0xF0) == 0xF0 {
+            return DemuxedAudioFile(data: data, fileExtension: "aac", mimeType: "audio/aac")
+        }
+        let ext = firstSegment.url.pathExtension.lowercased()
+        if ext == "aac" {
+            return DemuxedAudioFile(data: data, fileExtension: "aac", mimeType: "audio/aac")
+        }
+        if ext == "mp3" {
+            return DemuxedAudioFile(data: data, fileExtension: "mp3", mimeType: "audio/mpeg")
+        }
+        if ext == "m4s" || ext == "mp4" || ext == "m4a" || ext == "cmfa" {
+            return DemuxedAudioFile(data: data, fileExtension: "m4a", mimeType: "audio/mp4")
+        }
+        return DemuxedAudioFile(data: data, fileExtension: "aac", mimeType: "audio/aac")
+    }
+
+    private static func looksLikeFMP4(_ data: Data) -> Bool {
+        guard data.count >= 8 else { return false }
+        let brand = String(data: data.subdata(in: 4..<8), encoding: .ascii) ?? ""
+        return brand == "ftyp" || brand == "moof" || brand == "styp" || brand == "mdat"
     }
 
     private static func assetHasProtectedContent(_ asset: AVURLAsset) async throws -> Bool {
@@ -86,9 +226,13 @@ enum MediaAudioExtractor {
     }
 
     private static func readPCM(asset: AVAsset, start: Double, duration: Double) async throws -> AVAudioPCMBuffer {
-        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        var tracks = try await asset.loadTracks(withMediaType: .audio)
+        if tracks.isEmpty {
+            _ = try? await asset.load(.tracks)
+            tracks = try await asset.loadTracks(withMediaType: .audio)
+        }
         guard let track = tracks.first else {
-            throw SubtitleRuntimeError.audioUnavailable("這段媒體沒有可解碼的音軌。")
+            throw SubtitleRuntimeError.audioUnavailable("無音訊軌道")
         }
 
         let reader = try AVAssetReader(asset: asset)
@@ -108,9 +252,11 @@ enum MediaAudioExtractor {
         }
         reader.add(output)
 
-        let startTime = CMTime(seconds: max(0, start), preferredTimescale: 600)
-        let durationTime = CMTime(seconds: max(duration, 0.8), preferredTimescale: 600)
-        reader.timeRange = CMTimeRange(start: startTime, duration: durationTime)
+        if start > 0.05 {
+            let startTime = CMTime(seconds: max(0, start), preferredTimescale: 600)
+            let durationTime = CMTime(seconds: max(duration, 0.8), preferredTimescale: 600)
+            reader.timeRange = CMTimeRange(start: startTime, duration: durationTime)
+        }
 
         guard reader.startReading() else {
             throw SubtitleRuntimeError.audioUnavailable(reader.error?.localizedDescription ?? "音訊解碼失敗。")
@@ -157,30 +303,43 @@ enum MediaAudioExtractor {
     }
 
     private static func resolveMediaPlaylist(from url: URL, headers: PlaybackHeaders) async throws -> HLSMediaPlaylist {
-        let text = try await downloadText(url, headers: headers)
-        if text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-MEDIA:") {
-            if let audioURI = firstAudioRenditionURI(in: text, base: url) {
-                let mediaText = try await downloadText(audioURI, headers: headers)
-                return parseMediaPlaylist(mediaText, base: audioURI)
-            }
-            if let variant = firstVariantURI(in: text, base: url) {
-                let mediaText = try await downloadText(variant, headers: headers)
-                if mediaText.contains("#EXT-X-STREAM-INF") {
-                    return try await resolveMediaPlaylist(from: variant, headers: headers)
-                }
-                return parseMediaPlaylist(mediaText, base: variant)
-            }
+        if let cached = await cache.playlist(for: url) {
+            return cached
         }
-        return parseMediaPlaylist(text, base: url)
+        let text = try await PlaybackHTTPClient.downloadText(url, headers: headers)
+        let playlist: HLSMediaPlaylist
+        if text.contains("#EXT-X-STREAM-INF") || text.contains("#EXT-X-MEDIA:") {
+            if let audioURI = preferredAudioRenditionURI(in: text, base: url) {
+                let mediaText = try await PlaybackHTTPClient.downloadText(audioURI, headers: headers)
+                playlist = parseMediaPlaylist(mediaText, base: audioURI)
+            } else if let variant = lowestBandwidthVariantURI(in: text, base: url) {
+                let mediaText = try await PlaybackHTTPClient.downloadText(variant, headers: headers)
+                if mediaText.contains("#EXT-X-STREAM-INF") {
+                    playlist = try await resolveMediaPlaylist(from: variant, headers: headers)
+                } else {
+                    playlist = parseMediaPlaylist(mediaText, base: variant)
+                }
+            } else {
+                playlist = parseMediaPlaylist(text, base: url)
+            }
+        } else {
+            playlist = parseMediaPlaylist(text, base: url)
+        }
+        await cache.store(playlist, for: url)
+        return playlist
     }
 
     private static func parseMediaPlaylist(_ text: String, base: URL) -> HLSMediaPlaylist {
         var playlist = HLSMediaPlaylist()
         var pendingDuration: Double = 0
         var pendingMap: URL?
+        var pendingMapRange: ClosedRange<Int>?
+        var pendingByteRange: (length: Int, offset: Int?)?
         var currentKey: HLSKeyInfo?
+        var currentMapKey: HLSKeyInfo?
         var sequence = 0
         var cursor: Double = 0
+        var nextByteOffset = 0
         var sawDRM = false
 
         if let mediaSequence = firstMatch(in: text, pattern: #"#EXT-X-MEDIA-SEQUENCE:(\d+)"#) {
@@ -193,7 +352,9 @@ enum MediaAudioExtractor {
 
             if line.hasPrefix("#EXT-X-MAP:") {
                 if let uri = attribute("URI", in: line) {
-                    pendingMap = URL(string: uri, relativeTo: base)?.absoluteURL
+                    pendingMap = resolveURL(uri, base: base)
+                    pendingMapRange = parseByteRange(attribute("BYTERANGE", in: line), defaultOffset: 0)
+                    currentMapKey = currentKey
                 }
                 continue
             }
@@ -203,8 +364,7 @@ enum MediaAudioExtractor {
                 if method == "NONE" {
                     currentKey = nil
                 } else if method == "AES-128" {
-                    if let uri = attribute("URI", in: line),
-                       let keyURL = URL(string: uri, relativeTo: base)?.absoluteURL {
+                    if let uri = attribute("URI", in: line), let keyURL = resolveURL(uri, base: base) {
                         currentKey = HLSKeyInfo(url: keyURL, ivHex: attribute("IV", in: line))
                     }
                 } else {
@@ -220,51 +380,100 @@ enum MediaAudioExtractor {
                 continue
             }
 
+            if line.hasPrefix("#EXT-X-BYTERANGE:") {
+                let value = String(line.dropFirst("#EXT-X-BYTERANGE:".count))
+                pendingByteRange = parseByteRangeComponents(value, defaultOffset: nextByteOffset)
+                continue
+            }
+
             if line.hasPrefix("#") { continue }
 
-            guard let segmentURL = URL(string: line, relativeTo: base)?.absoluteURL else { continue }
+            guard let segmentURL = resolveURL(line, base: base) else { continue }
+            var byteRange: ClosedRange<Int>?
+            if let pendingByteRange {
+                let offset = pendingByteRange.offset ?? nextByteOffset
+                byteRange = offset...(offset + pendingByteRange.length - 1)
+                nextByteOffset = offset + pendingByteRange.length
+            }
             let segment = HLSSegment(
                 url: segmentURL,
                 start: cursor,
                 duration: pendingDuration,
                 sequence: sequence,
                 mapURL: pendingMap,
+                mapByteRange: pendingMapRange,
+                mapKey: currentMapKey,
+                byteRange: byteRange,
                 key: currentKey
             )
             playlist.segments.append(segment)
             cursor += pendingDuration
             sequence += 1
             pendingDuration = 0
+            pendingByteRange = nil
         }
 
         playlist.isDRM = sawDRM
         return playlist
     }
 
-    private static func firstAudioRenditionURI(in text: String, base: URL) -> URL? {
+    private static func preferredAudioRenditionURI(in text: String, base: URL) -> URL? {
+        var fallback: URL?
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=AUDIO") else { continue }
-            if let uri = attribute("URI", in: line) {
-                return URL(string: uri, relativeTo: base)?.absoluteURL
+            guard let uri = attribute("URI", in: line), let url = resolveURL(uri, base: base) else { continue }
+            if line.contains("DEFAULT=YES") {
+                return url
+            }
+            if fallback == nil {
+                fallback = url
             }
         }
-        return nil
+        return fallback
     }
 
-    private static func firstVariantURI(in text: String, base: URL) -> URL? {
+    private static func lowestBandwidthVariantURI(in text: String, base: URL) -> URL? {
         let lines = text.components(separatedBy: .newlines)
+        var best: (bandwidth: Int, url: URL)?
         for (index, rawLine) in lines.enumerated() {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard line.hasPrefix("#EXT-X-STREAM-INF") else { continue }
-            if index + 1 < lines.count {
-                let next = lines[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
-                if !next.isEmpty, !next.hasPrefix("#") {
-                    return URL(string: next, relativeTo: base)?.absoluteURL
-                }
+            let bandwidth = Int(attribute("BANDWIDTH", in: line) ?? "") ?? Int.max
+            guard index + 1 < lines.count else { continue }
+            let next = lines[index + 1].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !next.isEmpty, !next.hasPrefix("#"), let url = resolveURL(next, base: base) else { continue }
+            if best == nil || bandwidth < best!.bandwidth {
+                best = (bandwidth, url)
             }
         }
-        return nil
+        return best?.url
+    }
+
+    private static func cachedInitSegment(
+        _ url: URL,
+        headers: PlaybackHeaders,
+        range: ClosedRange<Int>?,
+        key: HLSKeyInfo?,
+        sequence: Int
+    ) async throws -> Data {
+        if range == nil, let cached = await cache.initSegment(for: url) {
+            return cached
+        }
+        var data = try await PlaybackHTTPClient.download(url, headers: headers, range: range)
+        if let key {
+            data = try await decryptAES128(data, keyInfo: key, sequence: sequence, headers: headers)
+        }
+        await cache.storeInitSegment(data, for: url)
+        return data
+    }
+
+    private static func downloadSegment(_ segment: HLSSegment, headers: PlaybackHeaders) async throws -> Data {
+        var payload = try await PlaybackHTTPClient.download(segment.url, headers: headers, range: segment.byteRange)
+        if let key = segment.key {
+            payload = try await decryptAES128(payload, keyInfo: key, sequence: segment.sequence, headers: headers)
+        }
+        return payload
     }
 
     private static func decryptAES128(
@@ -273,7 +482,13 @@ enum MediaAudioExtractor {
         sequence: Int,
         headers: PlaybackHeaders
     ) async throws -> Data {
-        let key = try await download(keyInfo.url, headers: headers)
+        let key: Data
+        if let cached = await cache.key(for: keyInfo.url) {
+            key = cached
+        } else {
+            key = try await PlaybackHTTPClient.download(keyInfo.url, headers: headers)
+            await cache.storeKey(key, for: keyInfo.url)
+        }
         guard key.count == kCCKeySizeAES128 else {
             throw SubtitleRuntimeError.audioUnavailable("HLS AES-128 金鑰長度不正確。")
         }
@@ -332,44 +547,27 @@ enum MediaAudioExtractor {
         return iv
     }
 
-    private static func download(_ url: URL, headers: PlaybackHeaders) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        apply(headers, to: &request)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            throw SubtitleRuntimeError.audioUnavailable("下載音訊片段失敗（HTTP \(http.statusCode)）。")
+    private static func resolveURL(_ raw: String, base: URL) -> URL? {
+        if let absolute = URL(string: raw), absolute.scheme != nil {
+            return absolute
         }
-        return data
+        return URL(string: raw, relativeTo: base)?.absoluteURL
     }
 
-    private static func downloadText(_ url: URL, headers: PlaybackHeaders) async throws -> String {
-        let data = try await download(url, headers: headers)
-        if let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
-            return text
-        }
-        throw SubtitleRuntimeError.audioUnavailable("無法讀取 HLS 播放清單。")
+    private static func parseByteRange(_ raw: String?, defaultOffset: Int) -> ClosedRange<Int>? {
+        guard let raw else { return nil }
+        guard let parsed = parseByteRangeComponents(raw, defaultOffset: defaultOffset) else { return nil }
+        let offset = parsed.offset ?? defaultOffset
+        return offset...(offset + parsed.length - 1)
     }
 
-    private static func apply(_ headers: PlaybackHeaders, to request: inout URLRequest) {
-        request.setValue(headers.userAgent, forHTTPHeaderField: "User-Agent")
-        if let referer = headers.referer, !referer.isEmpty {
-            request.setValue(referer, forHTTPHeaderField: "Referer")
+    private static func parseByteRangeComponents(_ raw: String, defaultOffset: Int) -> (length: Int, offset: Int?)? {
+        let parts = raw.split(separator: "@")
+        guard let length = Int(parts[0]), length > 0 else { return nil }
+        if parts.count > 1, let offset = Int(parts[1]) {
+            return (length, offset)
         }
-        if let origin = headers.origin, !origin.isEmpty {
-            request.setValue(origin, forHTTPHeaderField: "Origin")
-        }
-        if let cookie = headers.cookie, !cookie.isEmpty {
-            request.setValue(cookie, forHTTPHeaderField: "Cookie")
-        }
-    }
-
-    private static func preferredExtension(for url: URL, hasMap: Bool) -> String {
-        let ext = url.pathExtension.lowercased()
-        if ["ts", "aac", "mp3", "m4a", "mp4", "m4s", "cmfa"].contains(ext) {
-            return ext
-        }
-        return hasMap ? "mp4" : "ts"
+        return (length, defaultOffset)
     }
 
     private static func attribute(_ name: String, in line: String) -> String? {
@@ -398,6 +596,41 @@ enum MediaAudioExtractor {
     }
 }
 
+private actor ExtractorCache {
+    private var playlists: [String: (playlist: HLSMediaPlaylist, storedAt: Date)] = [:]
+    private var initSegments: [String: Data] = [:]
+    private var keys: [String: Data] = [:]
+
+    func playlist(for url: URL) -> HLSMediaPlaylist? {
+        guard let entry = playlists[url.absoluteString] else { return nil }
+        if Date().timeIntervalSince(entry.storedAt) > 4 {
+            playlists.removeValue(forKey: url.absoluteString)
+            return nil
+        }
+        return entry.playlist
+    }
+
+    func store(_ playlist: HLSMediaPlaylist, for url: URL) {
+        playlists[url.absoluteString] = (playlist, Date())
+    }
+
+    func initSegment(for url: URL) -> Data? {
+        initSegments[url.absoluteString]
+    }
+
+    func storeInitSegment(_ data: Data, for url: URL) {
+        initSegments[url.absoluteString] = data
+    }
+
+    func key(for url: URL) -> Data? {
+        keys[url.absoluteString]
+    }
+
+    func storeKey(_ data: Data, for url: URL) {
+        keys[url.absoluteString] = data
+    }
+}
+
 private struct HLSMediaPlaylist {
     var segments: [HLSSegment] = []
     var isDRM = false
@@ -409,6 +642,9 @@ private struct HLSSegment {
     var duration: Double
     var sequence: Int
     var mapURL: URL?
+    var mapByteRange: ClosedRange<Int>?
+    var mapKey: HLSKeyInfo?
+    var byteRange: ClosedRange<Int>?
     var key: HLSKeyInfo?
     var end: Double { start + duration }
 }

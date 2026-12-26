@@ -81,11 +81,7 @@ final class SubtitleSession: ObservableObject {
         self.player = player
         self.streamURL = streamURL
         self.headers = headers
-        if let streamURL {
-            isHLS = MediaURLDetector.kind(for: streamURL) == .hls
-        } else {
-            isHLS = false
-        }
+        isHLS = Self.isHLSStream(streamURL)
     }
 
     func toggle(hostKind: PlayerHostKind) {
@@ -122,6 +118,7 @@ final class SubtitleSession: ObservableObject {
         pendingCloudPCM = nil
         cues.removeAll()
         lastKnownTime = player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0
+        await waitUntilItemReady(item)
 
         let settings = AppSettings.shared
         if settings.subtitleEngine == .cloudAPI {
@@ -146,17 +143,20 @@ final class SubtitleSession: ObservableObject {
             prepareAppleTranslationPrompt()
         }
 
-        let attached = await audioTap.attach(to: item)
-        if attached {
-            captureMode = .liveTap
-            statusText = isHLS ? "正在嘗試即時擷取音訊…" : "AI 字幕已開啟"
+        if isHLS {
+            usingFallback = true
+            captureMode = .hlsFallback
+            statusText = "HLS 串流改用片段解碼擷取音訊…"
+            startFallbackLoop()
         } else {
-            statusText = "即時音訊擷取無法啟動，準備改用備援擷取…"
-        }
-
-        startWatchdog()
-        if settings.subtitleEngine == .cloudAPI {
-            statusText = "AI 字幕已開啟，正在辨識語音…"
+            if let attachError = await audioTap.attach(to: item) {
+                statusText = "\(attachError)，準備改用備援擷取…"
+                await beginFallback(reason: "\(attachError)，正在改用 MP4 備援解碼…")
+            } else {
+                captureMode = .liveTap
+                statusText = settings.subtitleEngine == .cloudAPI ? "AI 字幕已開啟，正在辨識語音…" : "AI 字幕已開啟"
+                startWatchdog()
+            }
         }
         lastEngineSignature = Self.engineSignature(settings)
     }
@@ -225,17 +225,15 @@ final class SubtitleSession: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard let self, !Task.isCancelled, self.isEnabled else { return }
             if !self.receivedTapBuffer {
-                await self.beginFallback(reason: self.isHLS
-                    ? "HLS 串流無法使用即時音訊擷取，正在改用片段解碼…"
-                    : "即時音訊擷取沒有收到資料，正在改用備援解碼…")
+                await self.beginFallback(reason: "即時音訊擷取 2.5 秒內沒有收到資料，正在改用 MP4 備援解碼…")
             }
         }
     }
 
     private func beginFallback(reason: String) async {
         guard isEnabled else { return }
-        guard AppSettings.shared.hlsAudioFallbackEnabled else {
-            statusText = "即時音訊擷取不可用。可在設定開啟「HLS 音訊擷取備援」。"
+        if isHLS, !AppSettings.shared.hlsAudioFallbackEnabled {
+            statusText = "HLS 即時音訊擷取不可用。可在設定開啟「HLS 音訊擷取備援」。"
             return
         }
         usingFallback = true
@@ -268,7 +266,7 @@ final class SubtitleSession: ObservableObject {
             return
         }
         let start = max(current - 0.15, lastExtractedEnd > 0 ? lastExtractedEnd - 0.12 : current)
-        let duration = 2.8
+        let duration = 8.0
         do {
             let window: ExtractedAudioWindow
             if isHLS {
@@ -286,10 +284,11 @@ final class SubtitleSession: ObservableObject {
                     duration: duration
                 )
             }
-            lastExtractedEnd = window.start + max(window.duration, duration * 0.7)
-            handlePCM(window.buffer, at: window.start)
-            if statusText?.contains("改用") == true || statusText?.contains("片段") == true {
-                statusText = "已改用備援音訊擷取"
+            await consumeExtractedWindow(window)
+            MediaAudioExtractor.cleanup(window)
+            lastExtractedEnd = window.start + max(window.duration, duration * 0.75)
+            if statusText?.contains("改用") == true || statusText?.contains("片段") == true || statusText?.contains("解碼") == true {
+                statusText = nil
             }
         } catch let error as SubtitleRuntimeError {
             statusText = error.localizedDescription
@@ -299,6 +298,58 @@ final class SubtitleSession: ObservableObject {
             }
         } catch {
             statusText = "無法擷取音訊：\(error.localizedDescription)"
+        }
+    }
+
+    private func consumeExtractedWindow(_ window: ExtractedAudioWindow) async {
+        if AppSettings.shared.subtitleEngine == .appleOnDevice {
+            feedPCMInSlices(window.buffer, at: window.start)
+            return
+        }
+        if cloudBusy { return }
+        cloudBusy = true
+        let language = AppSettings.shared.subtitleSourceLanguage.whisperLanguageCode
+        do {
+            let transcript: WhisperTranscript
+            if let fileURL = window.fileURL, let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty {
+                do {
+                    transcript = try await CloudSubtitleClient.transcribe(
+                        fileData: fileData,
+                        fileName: window.fileName,
+                        mimeType: window.mimeType,
+                        language: language,
+                        settings: AppSettings.shared
+                    )
+                } catch {
+                    guard let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) else { throw error }
+                    transcript = try await CloudSubtitleClient.transcribe(
+                        wavData: wav,
+                        language: language,
+                        settings: AppSettings.shared
+                    )
+                }
+            } else if let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) {
+                transcript = try await CloudSubtitleClient.transcribe(
+                    wavData: wav,
+                    language: language,
+                    settings: AppSettings.shared
+                )
+            } else {
+                throw SubtitleRuntimeError.audioUnavailable("無法把擷取的音訊轉成 API 可上傳的格式。")
+            }
+            await applyCloudTranscript(transcript, chunkStart: window.start)
+        } catch {
+            statusText = error.localizedDescription
+        }
+        cloudBusy = false
+    }
+
+    private func feedPCMInSlices(_ buffer: AVAudioPCMBuffer, at time: Double) {
+        _ = time
+        if let converted = AudioPCM.convertToWhisperPCM(buffer) {
+            speechRecognizer.append(converted)
+        } else {
+            speechRecognizer.append(buffer)
         }
     }
 
@@ -440,6 +491,23 @@ final class SubtitleSession: ObservableObject {
             guard signature != self.lastEngineSignature else { return }
             await self.start()
         }
+    }
+
+    private func waitUntilItemReady(_ item: AVPlayerItem) async {
+        let deadline = Date().addingTimeInterval(6)
+        while Date() < deadline {
+            if item.status == .readyToPlay || item.status == .failed {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+        }
+    }
+
+    private static func isHLSStream(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        if MediaURLDetector.kind(for: url) == .hls { return true }
+        let absolute = url.absoluteString.lowercased()
+        return absolute.contains(".m3u8") || absolute.contains("mpegurl") || absolute.contains("m3u8?")
     }
 
     private static func engineSignature(_ settings: AppSettings) -> String {
