@@ -84,11 +84,7 @@ final class SubtitleSession: ObservableObject {
         isHLS = Self.isHLSStream(streamURL)
     }
 
-    func toggle(hostKind: PlayerHostKind) {
-        if hostKind == .actionExtension {
-            showHandoffPrompt = true
-            return
-        }
+    func toggle() {
         if isEnabled {
             stop()
         } else {
@@ -97,10 +93,6 @@ final class SubtitleSession: ObservableObject {
     }
 
     func start() async {
-        guard !AppIdentity.isAppExtension else {
-            showHandoffPrompt = true
-            return
-        }
         guard let player, let item = player.currentItem else {
             statusText = "播放器尚未就緒，請稍後再開啟 AI 字幕。"
             return
@@ -266,7 +258,7 @@ final class SubtitleSession: ObservableObject {
             return
         }
         let start = max(current - 0.15, lastExtractedEnd > 0 ? lastExtractedEnd - 0.12 : current)
-        let duration = 8.0
+        let duration = AppIdentity.isAppExtension ? 5.5 : 8.0
         do {
             let window: ExtractedAudioWindow
             if isHLS {
@@ -423,8 +415,9 @@ final class SubtitleSession: ObservableObject {
             )
             cues.append(cue)
         }
-        if cues.count > 40 {
-            cues.removeFirst(cues.count - 40)
+        let cueLimit = AppIdentity.isAppExtension ? 20 : 40
+        if cues.count > cueLimit {
+            cues.removeFirst(cues.count - cueLimit)
         }
         refreshVisibleCue(at: player?.currentTime().seconds ?? lastKnownTime)
         if statusText == "AI 字幕已開啟，正在辨識語音…" || statusText == "已改用備援音訊擷取" {

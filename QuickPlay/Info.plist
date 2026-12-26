@@ -35,6 +35,7 @@
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
+		<string>quickplay</string>
 		<string>googlechrome</string>
 		<string>googlechromes</string>
 	</array>

@@ -19,6 +19,7 @@ struct CustomPlayerView: View {
     var onClose: () -> Void
     var onReturnToChrome: () -> Void
     var onHandoffToMainApp: ((Bool) -> Void)?
+    var onGoHome: (() -> Void)? = nil
     var onSelectStream: (VideoStream) -> Void
     var onAcceptUpgrade: (() -> Void)? = nil
     var onDismissUpgrade: (() -> Void)? = nil
@@ -399,6 +400,20 @@ struct CustomPlayerView: View {
             }
             .accessibilityLabel(hostKind == .mainApp && showChromeReturn ? "返回 Chrome" : "關閉")
 
+            Button {
+                subtitleSession.stop()
+                viewModel.teardown()
+                onGoHome?()
+            } label: {
+                Label("首頁", systemImage: "house")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
+            }
+            .accessibilityLabel("回 QuickPlay 首頁")
+
             Text(viewModel.videoTitle)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.white)
@@ -526,16 +541,30 @@ struct CustomPlayerView: View {
 
                 Spacer()
 
-                if hostKind == .actionExtension, let onHandoffToMainApp {
+                if hostKind == .actionExtension {
                     Button {
-                        onHandoffToMainApp(false)
+                        settings.extensionLaunchMode = settings.extensionLaunchMode == .mainApp ? .actionExtension : .mainApp
                     } label: {
-                        Text("完整模式")
-                            .font(.system(size: 13, weight: .semibold))
+                        Text(settings.extensionLaunchMode == .mainApp ? "主App開" : "直開")
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10)
                             .frame(height: 36)
-                            .background(Color.accentColor.opacity(0.95), in: Capsule())
+                            .background(.white.opacity(0.14), in: Capsule())
+                    }
+                    .accessibilityLabel("預設用主App開")
+
+                    if let onHandoffToMainApp {
+                        Button {
+                            onHandoffToMainApp(false)
+                        } label: {
+                            Text("完整模式")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .frame(height: 36)
+                                .background(Color.accentColor.opacity(0.95), in: Capsule())
+                        }
                     }
                 }
             }
@@ -597,7 +626,7 @@ struct CustomPlayerView: View {
     private var subtitleHUDButton: some View {
         HStack(spacing: 6) {
             Button {
-                subtitleSession.toggle(hostKind: hostKind)
+                subtitleSession.toggle()
                 viewModel.userInteracted()
             } label: {
                 HStack(spacing: 4) {
@@ -617,28 +646,22 @@ struct CustomPlayerView: View {
             .accessibilityLabel(subtitleSession.isEnabled ? "關閉 AI 字幕" : "開啟 AI 字幕")
             .simultaneousGesture(
                 LongPressGesture(minimumDuration: 0.45).onEnded { _ in
-                    if hostKind == .actionExtension {
-                        subtitleSession.showHandoffPrompt = true
-                    } else {
-                        showSubtitleSheet = true
-                    }
+                    showSubtitleSheet = true
                     viewModel.userInteracted()
                 }
             )
 
-            if hostKind != .actionExtension {
-                Button {
-                    showSubtitleSheet = true
-                    viewModel.userInteracted()
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(width: 32, height: 36)
-                        .background(.white.opacity(0.14), in: Capsule())
-                }
-                .accessibilityLabel("AI 字幕選項")
+            Button {
+                showSubtitleSheet = true
+                viewModel.userInteracted()
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 32, height: 36)
+                    .background(.white.opacity(0.14), in: Capsule())
             }
+            .accessibilityLabel("AI 字幕選項")
         }
     }
 
@@ -651,7 +674,7 @@ struct CustomPlayerView: View {
     }
 
     private func autoEnableSubtitlesIfNeeded() {
-        guard enableAISubtitlesOnAppear, !didAutoEnableSubtitles, hostKind == .mainApp else { return }
+        guard enableAISubtitlesOnAppear, !didAutoEnableSubtitles else { return }
         didAutoEnableSubtitles = true
         Task {
             try? await Task.sleep(nanoseconds: 600_000_000)

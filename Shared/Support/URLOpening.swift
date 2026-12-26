@@ -4,10 +4,14 @@ import UIKit
 enum URLOpening {
     /// Opens a URL from either the main app or an Action Extension.
     /// Extensions must not call `UIApplication.shared`; they walk the responder chain instead.
-    static func open(_ url: URL, from responder: UIResponder?, completion: ((Bool) -> Void)? = nil) {
+    static func open(
+        _ url: URL,
+        from responder: UIResponder?,
+        extensionContext: NSExtensionContext? = nil,
+        completion: ((Bool) -> Void)? = nil
+    ) {
         #if QUICKPLAY_EXTENSION
-        let opened = openViaResponderChain(url, from: responder)
-        completion?(opened)
+        openFromExtension(url, from: responder, extensionContext: extensionContext, completion: completion)
         #else
         openInMainApp(url, completion: completion)
         #endif
@@ -27,19 +31,52 @@ enum URLOpening {
     }
     #endif
 
-    @discardableResult
-    private static func openViaResponderChain(_ url: URL, from responder: UIResponder?) -> Bool {
-        let selector = NSSelectorFromString("openURL:")
+    #if QUICKPLAY_EXTENSION
+    private static func openFromExtension(
+        _ url: URL,
+        from responder: UIResponder?,
+        extensionContext: NSExtensionContext?,
+        completion: ((Bool) -> Void)?
+    ) {
+        if let application = findApplication(from: responder) {
+            application.open(url, options: [:]) { success in
+                if success {
+                    completion?(true)
+                } else {
+                    openWithExtensionContext(url, extensionContext: extensionContext, completion: completion)
+                }
+            }
+            return
+        }
+
+        openWithExtensionContext(url, extensionContext: extensionContext, completion: completion)
+    }
+
+    private static func findApplication(from responder: UIResponder?) -> UIApplication? {
         var current = responder
         while let node = current {
-            if node.responds(to: selector) {
-                node.perform(selector, with: url)
-                return true
+            if let application = node as? UIApplication {
+                return application
             }
             current = node.next
         }
-        return false
+        return nil
     }
+
+    private static func openWithExtensionContext(
+        _ url: URL,
+        extensionContext: NSExtensionContext?,
+        completion: ((Bool) -> Void)?
+    ) {
+        guard let extensionContext else {
+            completion?(false)
+            return
+        }
+        extensionContext.open(url) { success in
+            completion?(success)
+        }
+    }
+    #endif
 }
 
 enum ChromeLauncher {
@@ -67,7 +104,9 @@ enum DeepLink {
         for pageURL: URL,
         timestamp: Double? = nil,
         source: String = "chrome",
-        enableAISubtitles: Bool = false
+        enableAISubtitles: Bool = false,
+        streamURL: URL? = nil,
+        referer: String? = nil
     ) -> URL? {
         var components = URLComponents()
         components.scheme = AppIdentity.urlScheme
@@ -82,11 +121,28 @@ enum DeepLink {
         if enableAISubtitles {
             items.append(URLQueryItem(name: "ai", value: "1"))
         }
+        if let streamURL {
+            items.append(URLQueryItem(name: "stream", value: streamURL.absoluteString))
+        }
+        if let referer, !referer.isEmpty {
+            items.append(URLQueryItem(name: "referer", value: referer))
+        }
         components.queryItems = items
         return components.url
     }
 
-    static func parse(_ url: URL) -> (pageURL: URL, timestamp: Double?, source: String?, enableAISubtitles: Bool)? {
+    static func homeURL() -> URL? {
+        var components = URLComponents()
+        components.scheme = AppIdentity.urlScheme
+        components.host = "home"
+        return components.url
+    }
+
+    static func isHome(_ url: URL) -> Bool {
+        url.scheme == AppIdentity.urlScheme && (url.host == "home" || url.path == "/home")
+    }
+
+    static func parse(_ url: URL) -> (pageURL: URL, timestamp: Double?, source: String?, enableAISubtitles: Bool, streamURL: URL?, referer: String?)? {
         guard url.scheme == AppIdentity.urlScheme else { return nil }
         let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let items = components?.queryItems ?? []
@@ -97,6 +153,8 @@ enum DeepLink {
         let timestamp = items.first(where: { $0.name == "t" })?.value.flatMap(Double.init)
         let source = items.first(where: { $0.name == "source" })?.value
         let enableAI = items.first(where: { $0.name == "ai" })?.value == "1"
-        return (pageURL, timestamp, source, enableAI)
+        let streamURL = items.first(where: { $0.name == "stream" })?.value.flatMap(URL.init(string:))
+        let referer = items.first(where: { $0.name == "referer" })?.value
+        return (pageURL, timestamp, source, enableAI, streamURL, referer)
     }
 }

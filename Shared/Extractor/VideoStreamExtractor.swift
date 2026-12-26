@@ -26,14 +26,22 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
     private var firstCandidateAt: Date?
     private var lastMainFrameMeta: StreamEvidence?
     private var lastIFrameMeta: StreamEvidence?
+    private var loadedIFrameURLs: Set<String> = []
     private let sniffTimeout: TimeInterval
     private let settleDelay: TimeInterval
     private let upgradeWindow: TimeInterval
+    private let minimumSearchWindow: TimeInterval
 
-    init(sniffTimeout: TimeInterval = 14, settleDelay: TimeInterval = 2.6, upgradeWindow: TimeInterval = 6) {
+    init(
+        sniffTimeout: TimeInterval = 14,
+        settleDelay: TimeInterval = 9,
+        upgradeWindow: TimeInterval = 6,
+        minimumSearchWindow: TimeInterval = 8.5
+    ) {
         self.sniffTimeout = sniffTimeout
         self.settleDelay = settleDelay
         self.upgradeWindow = upgradeWindow
+        self.minimumSearchWindow = minimumSearchWindow
         super.init()
     }
 
@@ -59,10 +67,11 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         firstCandidateAt = nil
         lastMainFrameMeta = nil
         lastIFrameMeta = nil
+        loadedIFrameURLs.removeAll()
         headers = PlaybackHeaders(
             referer: url.absoluteString,
             origin: originString(for: url),
-            userAgent: AppIdentity.chromeUserAgent,
+            userAgent: AppIdentity.extractionUserAgent,
             cookie: nil
         )
         foundCount = 0
@@ -101,7 +110,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
     private func probeDirectMedia(_ url: URL) async throws -> ExtractionResult? {
         var request = URLRequest(url: url, timeoutInterval: 5)
         request.httpMethod = "HEAD"
-        request.setValue(AppIdentity.chromeUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(AppIdentity.extractionUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(url.absoluteString, forHTTPHeaderField: "Referer")
 
         let (_, response) = try await URLSession.shared.data(for: request)
@@ -159,7 +168,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
 
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
-        webView.customUserAgent = AppIdentity.chromeUserAgent
+        webView.customUserAgent = AppIdentity.extractionUserAgent
         webView.navigationDelegate = self
         webView.isHidden = false
         webView.alpha = 0.02
@@ -178,7 +187,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         self.hostView = host
 
         var request = URLRequest(url: pageURL, timeoutInterval: sniffTimeout)
-        request.setValue(AppIdentity.chromeUserAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(AppIdentity.extractionUserAgent, forHTTPHeaderField: "User-Agent")
         webView.load(request)
     }
 
@@ -213,12 +222,12 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         let elapsed = Date().timeIntervalSince(firstCandidateAt ?? Date())
         if best.isLowConfidence {
             statusText = "已略過可能的廣告影片，繼續尋找主影片…"
-            if elapsed < sniffTimeout - 0.4 {
+            if elapsed < max(minimumSearchWindow, sniffTimeout - 0.4) {
                 scheduleSettleIfNeeded()
                 return
             }
-        } else if elapsed < settleDelay + 1.2 {
-            statusText = "正在比對主影片與其他來源…"
+        } else if elapsed < minimumSearchWindow {
+            statusText = "尚未找到高信心主影片，繼續等待串流載入…"
             scheduleSettleIfNeeded()
             return
         }
@@ -377,11 +386,11 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
 
         var kind = MediaURLDetector.kind(for: url)
         let looksMedia = MediaURLDetector.isDirectMediaURL(url) || kind != .other
-        let trustedSource = ["video-element", "play", "src-setter", "fetch", "xhr"].contains(source)
+        let trustedSource = ["video-element", "play", "src-setter", "fetch", "xhr", "script", "meta", "ldjson"].contains(source)
         guard looksMedia || trustedSource else { return }
 
-        if kind == .other && (source == "fetch" || source == "xhr") {
-            kind = .hls
+        if kind == .other && ["fetch", "xhr", "script", "meta", "ldjson"].contains(source) {
+            kind = url.absoluteString.lowercased().contains("mp4") ? .mp4 : .hls
         }
         guard kind != .other || looksMedia else { return }
 
@@ -524,6 +533,29 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         return url.pathExtension.isEmpty || !["html", "htm", "php"].contains(url.pathExtension.lowercased())
     }
 
+    private func considerPlayerIFrame(_ raw: String) {
+        guard let url = URL(string: raw), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else { return }
+        let absolute = url.absoluteString
+        guard !loadedIFrameURLs.contains(absolute) else { return }
+        let lowered = absolute.lowercased()
+        let looksPlayer = lowered.contains("embed") || lowered.contains("player") || lowered.contains("video") || MediaURLDetector.isDirectMediaURL(url)
+        guard looksPlayer else { return }
+        loadedIFrameURLs.insert(absolute)
+        if MediaURLDetector.isDirectMediaURL(url) {
+            ingestStream(urlString: absolute, source: "iframe", evidence: .empty, referer: pageURL?.absoluteString, origin: originString(for: url))
+            return
+        }
+        guard collected.values.filter({ !$0.isAdSuspect }).isEmpty else { return }
+        statusText = "正在檢查頁面內的影片播放器…"
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue(AppIdentity.extractionUserAgent, forHTTPHeaderField: "User-Agent")
+        if let referer = headers.referer {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        webView?.load(request)
+    }
+
     private func originString(for url: URL) -> String? {
         guard let scheme = url.scheme, let host = url.host else { return nil }
         if let port = url.port {
@@ -533,11 +565,12 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
     }
 
     private func evidence(from body: [String: Any]) -> StreamEvidence {
+        let quality = doubleValue(body["quality"])
         StreamEvidence(
             renderedWidth: doubleValue(body["width"]),
             renderedHeight: doubleValue(body["height"]),
             videoWidth: doubleValue(body["videoWidth"]),
-            videoHeight: doubleValue(body["videoHeight"]),
+            videoHeight: doubleValue(body["videoHeight"]) ?? quality,
             duration: doubleValue(body["duration"]),
             muted: boolValue(body["muted"]),
             loop: boolValue(body["loop"]),
@@ -594,6 +627,10 @@ extension VideoStreamExtractor: WKScriptMessageHandler {
             }
         case "video-meta":
             applyBlobVideoMeta(evidence(from: body))
+        case "iframe":
+            if let url = body["url"] as? String {
+                considerPlayerIFrame(url)
+            }
         case "drm":
             drmDetected = true
             statusText = "偵測到受保護的播放器…"

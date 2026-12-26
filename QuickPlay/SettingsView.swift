@@ -15,6 +15,11 @@ struct SettingsView: View {
                     Text(settings.launchMode.subtitle)
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                    if !SharedStore.isUsingAppGroup {
+                        Text("目前無法使用 App Group（免費 Apple ID 側載時常見）。Action Extension 播放器內也有「預設用主 App 開」開關，可在擴充功能裡直接切換。")
+                            .font(.footnote)
+                            .foregroundColor(.secondary)
+                    }
                 } header: {
                     Text("開啟方式")
                 }

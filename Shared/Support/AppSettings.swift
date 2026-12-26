@@ -89,10 +89,21 @@ final class AppSettings: ObservableObject {
         static let whisperModel = "settings.whisperModel"
         static let translationModel = "settings.translationModel"
         static let hlsAudioFallbackEnabled = "settings.hlsAudioFallbackEnabled"
+        static let extensionLaunchMode = "settings.extensionLaunchMode"
     }
 
     @Published var launchMode: LaunchMode {
         didSet { SharedStore.set(launchMode.rawValue, forKey: Key.launchMode) }
+    }
+
+    /// Local Action Extension toggle. Always stored in standard defaults so it still works
+    /// when free Apple ID sideloading strips the App Group.
+    @Published var extensionLaunchMode: LaunchMode {
+        didSet { UserDefaults.standard.set(extensionLaunchMode.rawValue, forKey: Key.extensionLaunchMode) }
+    }
+
+    var effectiveLaunchMode: LaunchMode {
+        AppIdentity.isAppExtension ? extensionLaunchMode : launchMode
     }
 
     @Published var seekStep: SeekStep {
@@ -165,6 +176,8 @@ final class AppSettings: ObservableObject {
     private init() {
         let modeRaw = SharedStore.string(forKey: Key.launchMode) ?? LaunchMode.actionExtension.rawValue
         launchMode = LaunchMode(rawValue: modeRaw) ?? .actionExtension
+        let extensionModeRaw = UserDefaults.standard.string(forKey: Key.extensionLaunchMode) ?? modeRaw
+        extensionLaunchMode = LaunchMode(rawValue: extensionModeRaw) ?? .actionExtension
 
         let seekRaw = SharedStore.integer(forKey: Key.seekStep, default: SeekStep.ten.rawValue)
         seekStep = SeekStep(rawValue: seekRaw) ?? .ten
@@ -218,6 +231,8 @@ final class AppSettings: ObservableObject {
     func reloadFromStore() {
         let modeRaw = SharedStore.string(forKey: Key.launchMode) ?? LaunchMode.actionExtension.rawValue
         launchMode = LaunchMode(rawValue: modeRaw) ?? .actionExtension
+        let extensionModeRaw = UserDefaults.standard.string(forKey: Key.extensionLaunchMode) ?? modeRaw
+        extensionLaunchMode = LaunchMode(rawValue: extensionModeRaw) ?? .actionExtension
         let seekRaw = SharedStore.integer(forKey: Key.seekStep, default: SeekStep.ten.rawValue)
         seekStep = SeekStep(rawValue: seekRaw) ?? .ten
         let speedRaw = SharedStore.double(forKey: Key.longPressSpeed, default: LongPressSpeed.two.rawValue)
