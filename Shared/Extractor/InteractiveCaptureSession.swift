@@ -382,8 +382,8 @@ extension InteractiveCaptureSession: WKUIDelegate {
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
-            Task { @MainActor in
+        Task { @MainActor in
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
                 webView.load(URLRequest(url: url))
             }
         }

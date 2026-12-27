@@ -316,14 +316,14 @@ private struct PlaybackFlowContent: View {
                         onSelectStream: { stream in
                             coordinator.play(stream)
                         },
-                        onManualCapture: {
-                            coordinator.openInteractiveCapture()
-                        },
                         onAcceptUpgrade: {
                             coordinator.acceptUpgrade()
                         },
                         onDismissUpgrade: {
                             coordinator.dismissUpgrade()
+                        },
+                        onManualCapture: {
+                            coordinator.openInteractiveCapture()
                         }
                     )
                 }
