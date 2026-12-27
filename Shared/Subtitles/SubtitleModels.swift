@@ -1,6 +1,7 @@
 import Foundation
 
 enum SubtitleEngineKind: String, CaseIterable, Identifiable {
+    case bundledWhisper
     case appleOnDevice
     case cloudAPI
 
@@ -8,6 +9,7 @@ enum SubtitleEngineKind: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .bundledWhisper: return "內建 Whisper（離線免下載）"
         case .appleOnDevice: return "iOS 內建免費"
         case .cloudAPI: return "API 高精度"
         }
@@ -15,6 +17,8 @@ enum SubtitleEngineKind: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .bundledWhisper:
+            return "使用 App 內建的多國 Whisper 模型，不必等待系統下載語音包。Action Extension 記憶體有限時會自動改用 iOS 語音辨識。"
         case .appleOnDevice:
             return "使用 Apple 語音辨識與翻譯，不必填 API Key。"
         case .cloudAPI:

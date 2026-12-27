@@ -551,4 +551,5 @@ struct PlaybackRequest: Equatable {
     var enableAISubtitles: Bool = false
     var preferredStreamURL: URL? = nil
     var referer: String? = nil
+    var preferInteractiveCapture: Bool = false
 }

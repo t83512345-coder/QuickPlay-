@@ -15,7 +15,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: brew install xcodegen cmake
+
+      - name: Prepare bundled Whisper model and static libraries
+        run: bash scripts/prepare-whisper.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -50,11 +53,24 @@ jobs:
             find "$APP_PATH" -maxdepth 3 -print
             exit 1
           fi
+          MODEL_PATH="$(find "$APP_PATH" -name "ggml-base-q5_1.bin" | head -n 1 || true)"
+          if [ -z "$MODEL_PATH" ]; then
+            echo "Bundled Whisper model ggml-base-q5_1.bin is missing from QuickPlay.app"
+            find "$APP_PATH" -maxdepth 3 -print
+            exit 1
+          fi
+          MODEL_SIZE="$(wc -c < "$MODEL_PATH" | tr -d ' ')"
+          if [ "$MODEL_SIZE" -lt 50000000 ]; then
+            echo "Bundled Whisper model is too small: $MODEL_SIZE bytes"
+            exit 1
+          fi
+          echo "Bundled Whisper model: $MODEL_PATH ($MODEL_SIZE bytes)"
           rm -rf Payload QuickPlay-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/QuickPlay.app
           zip -r QuickPlay-unsigned.ipa Payload
           ls -lh QuickPlay-unsigned.ipa
+          unzip -l QuickPlay-unsigned.ipa | grep "ggml-base-q5_1.bin"
 
       - name: Upload QuickPlay-unsigned.ipa
         uses: actions/upload-artifact@v4

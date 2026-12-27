@@ -90,6 +90,7 @@ final class AppSettings: ObservableObject {
         static let translationModel = "settings.translationModel"
         static let hlsAudioFallbackEnabled = "settings.hlsAudioFallbackEnabled"
         static let extensionLaunchMode = "settings.extensionLaunchMode"
+        static let interactiveAutoTakeover = "settings.interactiveAutoTakeover"
     }
 
     @Published var launchMode: LaunchMode {
@@ -165,6 +166,10 @@ final class AppSettings: ObservableObject {
         didSet { SharedStore.set(hlsAudioFallbackEnabled, forKey: Key.hlsAudioFallbackEnabled) }
     }
 
+    @Published var interactiveAutoTakeover: Bool {
+        didSet { SharedStore.set(interactiveAutoTakeover, forKey: Key.interactiveAutoTakeover) }
+    }
+
     var resolvedAPIBaseURL: String {
         let custom = cloudAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if cloudAPIProvider == .custom {
@@ -190,8 +195,9 @@ final class AppSettings: ObservableObject {
 
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
 
-        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
-        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+        let defaultEngine = BundledWhisperSupport.canUseBundledWhisper ? SubtitleEngineKind.bundledWhisper : .appleOnDevice
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? defaultEngine.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? defaultEngine
 
         let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
         subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
@@ -210,6 +216,7 @@ final class AppSettings: ObservableObject {
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? CloudAPIProvider.groq.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? CloudAPIProvider.groq.defaultTranslationModel
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
+        interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }
 
     func applyProviderPreset(_ provider: CloudAPIProvider) {
@@ -241,8 +248,9 @@ final class AppSettings: ObservableObject {
         scrubSensitivity = ScrubSensitivity(rawValue: scrubRaw) ?? .medium
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
 
-        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
-        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+        let defaultEngine = BundledWhisperSupport.canUseBundledWhisper ? SubtitleEngineKind.bundledWhisper : .appleOnDevice
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? defaultEngine.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? defaultEngine
         let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
         subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
         let displayRaw = SharedStore.string(forKey: Key.subtitleDisplayMode) ?? SubtitleDisplayMode.bilingual.rawValue
@@ -256,5 +264,6 @@ final class AppSettings: ObservableObject {
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? cloudAPIProvider.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? cloudAPIProvider.defaultTranslationModel
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
+        interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }
 }

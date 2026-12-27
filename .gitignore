@@ -22,3 +22,10 @@ Payload/
 # CI
 *.dSYM.zip
 *.dSYM
+
+# Whisper model and generated native libs (downloaded/built in CI)
+QuickPlay/Resources/*.bin
+Vendor/whisper.cpp/
+Vendor/whisper-build/
+Vendor/whisper-ios/
+Vendor/*.zip

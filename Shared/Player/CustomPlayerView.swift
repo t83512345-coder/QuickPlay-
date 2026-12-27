@@ -23,9 +23,11 @@ struct CustomPlayerView: View {
     var onSelectStream: (VideoStream) -> Void
     var onAcceptUpgrade: (() -> Void)? = nil
     var onDismissUpgrade: (() -> Void)? = nil
+    var onManualCapture: (() -> Void)? = nil
 
     @StateObject private var pipController = PictureInPictureController()
     @StateObject private var subtitleSession = SubtitleSession()
+    @StateObject private var faceFilters = FaceFilterController()
     @State private var showSpeedMenu = false
     @State private var showStreamPicker = false
     @State private var showSubtitleSheet = false
@@ -49,7 +51,18 @@ struct CustomPlayerView: View {
                         pipController.attach(to: layer)
                     }
                 }
+                .opacity(faceFilters.isEnabled ? 0.01 : 1)
                 .ignoresSafeArea()
+
+                if faceFilters.isEnabled {
+                    FaceFilterMetalView(
+                        player: viewModel.player,
+                        fillsScreen: viewModel.fillsScreen,
+                        controller: faceFilters
+                    )
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                }
 
                 PlayerGestureView(
                     isLocked: viewModel.isLocked,
@@ -116,6 +129,13 @@ struct CustomPlayerView: View {
                 if viewModel.showControls || viewModel.isLocked {
                     controlsOverlay(size: geo.size)
                 }
+
+                if faceFilters.showDrawer, !viewModel.isLocked {
+                    VStack {
+                        Spacer()
+                        FaceFilterDrawer(controller: faceFilters)
+                    }
+                }
             }
             .statusBarHidden(true)
             .onAppear {
@@ -125,6 +145,7 @@ struct CustomPlayerView: View {
             }
             .onDisappear {
                 subtitleSession.stop()
+                faceFilters.renderer.detach()
                 restorePortrait()
             }
             .onChange(of: viewModel.playbackGeneration) { _ in
@@ -133,6 +154,10 @@ struct CustomPlayerView: View {
                     streamURL: viewModel.streamURL,
                     headers: viewModel.headers
                 )
+                faceFilters.renderer.bind(item: viewModel.player.currentItem)
+            }
+            .onChange(of: faceFilters.settings) { settings in
+                faceFilters.renderer.update(settings: settings)
             }
             .onChange(of: viewModel.currentTime) { time in
                 subtitleSession.tick(currentTime: time, isPlaying: viewModel.isPlaying)
@@ -444,6 +469,14 @@ struct CustomPlayerView: View {
                 }
                 .accessibilityLabel("選擇影片來源")
             }
+
+            if onManualCapture != nil {
+                pillButton("抓片", systemImage: "safari") {
+                    onManualCapture?()
+                    viewModel.userInteracted()
+                }
+                .accessibilityLabel("網頁手動抓片")
+            }
         }
     }
 
@@ -538,6 +571,26 @@ struct CustomPlayerView: View {
                 .accessibilityLabel("鎖定手勢")
 
                 subtitleHUDButton
+
+                Button {
+                    faceFilters.showDrawer.toggle()
+                    viewModel.userInteracted()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: faceFilters.isEnabled ? "face.smiling" : "wand.and.stars")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("濾鏡")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 36)
+                    .background(
+                        (faceFilters.isEnabled ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.14)),
+                        in: Capsule()
+                    )
+                }
+                .accessibilityLabel("即時人臉濾鏡")
 
                 Spacer()
 

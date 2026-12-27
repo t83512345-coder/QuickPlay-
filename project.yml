@@ -17,8 +17,8 @@ settings:
     CODE_SIGNING_ALLOWED: NO
     CODE_SIGNING_REQUIRED: NO
     CODE_SIGN_IDENTITY: ""
-    CURRENT_PROJECT_VERSION: 2
-    MARKETING_VERSION: 2.0.0
+    CURRENT_PROJECT_VERSION: 3
+    MARKETING_VERSION: 3.0.0
     CLANG_ENABLE_MODULES: YES
 
 targets:
@@ -31,7 +31,13 @@ targets:
         excludes:
           - Info.plist
           - "*.entitlements"
+          - QuickPlay-Bridging-Header.h
       - path: Shared
+      - path: QuickPlay/Resources
+        optional: true
+        buildPhase: resources
+        excludes:
+          - ".gitkeep"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.quickplay.app
@@ -44,6 +50,21 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SWIFT_OBJC_BRIDGING_HEADER: QuickPlay/QuickPlay-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(SRCROOT)/QuickPlay"
+          - "$(SRCROOT)/Vendor/whisper-ios/include"
+        LIBRARY_SEARCH_PATHS:
+          - "$(SRCROOT)/Vendor/whisper-ios/lib"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lwhisper"
+          - "-lggml"
+          - "-lggml-base"
+          - "-lggml-cpu"
+          - "-lc++"
+        CLANG_CXX_LANGUAGE_STANDARD: "gnu++17"
+        CLANG_CXX_LIBRARY: "libc++"
     entitlements:
       path: QuickPlay/QuickPlay.entitlements
       properties:
@@ -58,6 +79,11 @@ targets:
       - sdk: MediaToolbox.framework
       - sdk: Translation.framework
         weak: true
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: Vision.framework
+      - sdk: Accelerate.framework
+      - sdk: CoreVideo.framework
     scheme:
       gatherCoverageData: false
 
@@ -98,3 +124,7 @@ targets:
       - sdk: MediaToolbox.framework
       - sdk: Translation.framework
         weak: true
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: Vision.framework
+      - sdk: CoreVideo.framework

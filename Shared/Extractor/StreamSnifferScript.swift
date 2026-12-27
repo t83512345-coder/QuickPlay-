@@ -3,10 +3,16 @@ import Foundation
 enum StreamSnifferScript {
     static let handlerName = "quickplay"
 
+    static func source(interactive: Bool) -> String {
+        let flag = interactive ? "true" : "false"
+        return "window.__quickplayInteractive = \(flag);\n" + source
+    }
+
     static let source = #"""
     (function() {
       if (window.__quickplaySnifferInstalled) { return; }
       window.__quickplaySnifferInstalled = true;
+      var interactiveMode = !!window.__quickplayInteractive;
 
       var inIFrame = false;
       try { inIFrame = window.top !== window.self; } catch (e) { inIFrame = true; }
@@ -417,12 +423,16 @@ enum StreamSnifferScript {
       snapshot();
       document.addEventListener('DOMContentLoaded', function() {
         snapshot();
-        setTimeout(clickPlayOverlays, 400);
-        setTimeout(clickPlayOverlays, 1600);
+        if (!interactiveMode) {
+          setTimeout(clickPlayOverlays, 400);
+          setTimeout(clickPlayOverlays, 1600);
+        }
       });
       window.addEventListener('load', function() {
         snapshot();
-        setTimeout(clickPlayOverlays, 300);
+        if (!interactiveMode) {
+          setTimeout(clickPlayOverlays, 300);
+        }
       });
       setInterval(snapshot, 800);
     })();
