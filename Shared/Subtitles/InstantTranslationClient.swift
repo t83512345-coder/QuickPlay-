@@ -29,18 +29,22 @@ enum InstantTranslationClient {
         return parsed
     }
 
-    private static func parseTranslateResponse(_ data: Data) -> String? {
+    static func parseTranslateResponse(_ data: Data) -> String? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [Any],
               let sentences = json.first as? [Any] else {
             return nil
         }
-        var pieces: [String] = []
-        for sentence in sentences {
-            if let pair = sentence as? [Any], let translated = pair.first as? String, !translated.isEmpty {
-                pieces.append(translated)
+        let joined = sentences.compactMap { part -> String? in
+            if let translated = part as? String, !translated.isEmpty {
+                return translated
             }
-        }
-        let joined = pieces.joined().trimmingCharacters(in: .whitespacesAndNewlines)
-        return joined.isEmpty ? nil : joined
+            guard let pair = part as? [Any] else { return nil }
+            if let translated = pair.first as? String, !translated.isEmpty {
+                return translated
+            }
+            return nil
+        }.joined()
+        let cleaned = joined.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 }

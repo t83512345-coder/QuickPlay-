@@ -63,6 +63,10 @@ private struct AppleTranslationHost18: View {
                 refreshConfiguration()
                 configuration?.invalidate()
             }
+            .onChange(of: session.originalText) { _ in
+                refreshConfiguration()
+                configuration?.invalidate()
+            }
             .onChange(of: settings.subtitleSourceLanguage) { _ in
                 refreshConfiguration()
             }

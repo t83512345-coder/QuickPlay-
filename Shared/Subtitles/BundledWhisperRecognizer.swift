@@ -72,9 +72,10 @@ final class BundledWhisperRecognizer {
             guard let self else { return }
             let text = Self.transcribe(context: ctx, samples: chunk, language: language)
             DispatchQueue.main.async {
-                if let text, !text.isEmpty {
-                    self.onPartial?(text)
-                    self.onFinal?(text)
+                let cues = Self.cues(from: text)
+                if let latest = cues.last, !latest.isEmpty {
+                    self.onPartial?(latest)
+                    self.onFinal?(latest)
                 }
                 self.queue.async {
                     self.busy = false
@@ -129,4 +130,13 @@ final class BundledWhisperRecognizer {
     private static func destroyContext(_ context: OpaquePointer) {}
     private static func transcribe(context: OpaquePointer?, samples: [Float], language: String?) -> String? { nil }
     #endif
+
+    private static func cues(from text: String?) -> [String] {
+        guard let text, !text.isEmpty else { return [] }
+        return text
+            .split(whereSeparator: \.isNewline)
+            .flatMap { SubtitleCueFormatter.sentences(from: String($0)) }
+            .map { SubtitleCueFormatter.trimmedCue($0) }
+            .filter { !$0.isEmpty }
+    }
 }

@@ -38,6 +38,7 @@ final class SubtitleSession: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var lastEngineSignature = ""
     private var settingsRestartTask: Task<Void, Never>?
+    private var translationGeneration = 0
 
     init() {
         speechRecognizer.onPartial = { [weak self] text in
@@ -218,6 +219,7 @@ final class SubtitleSession: ObservableObject {
             return
         }
         translationFallbackTask?.cancel()
+        let generation = translationGeneration
         translationFallbackTask = Task { [weak self] in
             do {
                 let translated = try await InstantTranslationClient.translateToTraditionalChinese(
@@ -225,7 +227,9 @@ final class SubtitleSession: ObservableObject {
                     sourceLanguage: AppSettings.shared.subtitleSourceLanguage.translationSourceIdentifier
                 )
                 await MainActor.run {
-                    guard let self, self.originalText == source || self.lastOriginalForTranslation == source else { return }
+                    guard let self, !Task.isCancelled else { return }
+                    guard self.translationGeneration == generation else { return }
+                    guard self.originalText == source || self.lastOriginalForTranslation == source else { return }
                     self.translatedText = translated
                     self.promptText = nil
                     if reason != nil {
@@ -233,8 +237,12 @@ final class SubtitleSession: ObservableObject {
                     }
                 }
             } catch {
+                if Task.isCancelled { return }
+                let nsError = error as NSError
+                if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
                 await MainActor.run {
-                    self?.promptText = reason ?? "翻譯暫時無法使用，先顯示原文。"
+                    guard let self, self.translationGeneration == generation else { return }
+                    self.promptText = reason ?? "翻譯暫時無法使用，先顯示原文。"
                 }
             }
         }
@@ -441,21 +449,27 @@ final class SubtitleSession: ObservableObject {
         }
 
         for piece in pieces {
-            var translated: String?
-            if AppSettings.shared.subtitleDisplayMode != .originalOnly {
-                if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
-                    translated = piece.text
-                } else {
-                    translated = try? await CloudSubtitleClient.translateToTraditionalChinese(piece.text, settings: AppSettings.shared)
+            let split = SubtitleCueFormatter.sentences(from: piece.text)
+            let span = max(piece.end - piece.start, 0.8)
+            let slice = span / Double(max(split.count, 1))
+            for (index, sentence) in split.enumerated() {
+                var translated: String?
+                if AppSettings.shared.subtitleDisplayMode != .originalOnly {
+                    if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
+                        translated = sentence
+                    } else {
+                        translated = try? await CloudSubtitleClient.translateToTraditionalChinese(sentence, settings: AppSettings.shared)
+                    }
                 }
+                let start = piece.start + slice * Double(index)
+                let cue = SubtitleCue(
+                    original: sentence,
+                    translated: translated,
+                    start: chunkStart + start,
+                    end: chunkStart + start + max(slice, 0.8)
+                )
+                cues.append(cue)
             }
-            let cue = SubtitleCue(
-                original: piece.text,
-                translated: translated,
-                start: chunkStart + piece.start,
-                end: chunkStart + max(piece.end, piece.start + 0.8)
-            )
-            cues.append(cue)
         }
         let cueLimit = AppIdentity.isAppExtension ? 20 : 40
         if cues.count > cueLimit {
@@ -468,31 +482,40 @@ final class SubtitleSession: ObservableObject {
     }
 
     private func applyRecognized(_ text: String, isFinal: Bool) {
-        originalText = text
-        lastOriginalForTranslation = text
+        let cue = SubtitleCueFormatter.latestCue(from: text)
+        guard !cue.isEmpty else { return }
+
+        let cueChanged = cue != originalText
+        originalText = cue
+        lastOriginalForTranslation = cue
+        if cueChanged {
+            translatedText = ""
+            translationFallbackTask?.cancel()
+            translationGeneration += 1
+        }
         if AppSettings.shared.subtitleEngine != .cloudAPI {
             if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
-                translatedText = text
-            } else if AppSettings.shared.subtitleDisplayMode != .originalOnly {
+                translatedText = cue
+            } else if AppSettings.shared.subtitleDisplayMode != .originalOnly, cueChanged || translatedText.isEmpty {
                 translationTick += 1
                 if #unavailable(iOS 18.0) {
                     fallbackTranslateCurrent()
                 } else {
-                    let snapshot = text
+                    let snapshot = cue
+                    let generation = translationGeneration
                     Task { [weak self] in
-                        try? await Task.sleep(nanoseconds: 1_400_000_000)
-                        guard let self, self.originalText == snapshot, self.translatedText.isEmpty else { return }
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        guard let self, self.originalText == snapshot, self.translationGeneration == generation, self.translatedText.isEmpty else { return }
                         self.fallbackTranslateCurrent()
                     }
                 }
             }
         }
-        if isFinal {
-            scheduleCueHide()
-        }
+        scheduleCueHide()
         if statusText == "AI 字幕已開啟" || statusText == "正在啟動 AI 字幕…" {
             statusText = nil
         }
+        _ = isFinal
     }
 
     private func refreshVisibleCue(at time: Double) {
@@ -600,11 +623,12 @@ final class SubtitleSession: ObservableObject {
     private func scheduleCueHide() {
         hideCueTask?.cancel()
         hideCueTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self, !Task.isCancelled else { return }
             if AppSettings.shared.subtitleEngine != .cloudAPI {
                 self.originalText = ""
                 self.translatedText = ""
+                self.translationFallbackTask?.cancel()
             }
         }
     }

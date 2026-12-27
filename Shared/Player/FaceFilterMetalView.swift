@@ -75,7 +75,7 @@ struct FaceFilterDrawer: View {
         .padding(14)
         .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .padding(.horizontal, 12)
-        .padding(.bottom, 10)
+        .padding(.bottom, 72)
     }
 
     private func sliderRow(title: String, value: Float, onChange: @escaping (Float) -> Void) -> some View {

@@ -395,9 +395,9 @@ struct CustomPlayerView: View {
                     bottomBar
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 10)
+            .padding(.top, isLandscape ? 4 : 8)
+            .padding(.bottom, isLandscape ? 2 : 8)
 
             if !viewModel.isLocked {
                 centerControls
@@ -412,8 +412,8 @@ struct CustomPlayerView: View {
                     Label("Chrome", systemImage: "chevron.left")
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, isLandscape ? 5 : 8)
                         .background(.black.opacity(0.55), in: Capsule())
                 } else {
                     Image(systemName: "xmark")
@@ -434,7 +434,7 @@ struct CustomPlayerView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, isLandscape ? 5 : 8)
                     .background(.black.opacity(0.55), in: Capsule())
             }
             .accessibilityLabel("回 QuickPlay 首頁")
@@ -543,18 +543,18 @@ struct CustomPlayerView: View {
     }
 
     private var bottomBar: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 5) {
             scrubber
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Button {
                     showSpeedMenu = true
                     viewModel.userInteracted()
                 } label: {
                     Text(speedLabel(viewModel.rate))
-                        .font(.system(size: 14, weight: .semibold, design: .rounded))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
+                        .padding(.horizontal, 8)
+                        .frame(height: 27)
                         .background(.white.opacity(0.14), in: Capsule())
                 }
                 .accessibilityLabel("播放速度")
@@ -563,9 +563,9 @@ struct CustomPlayerView: View {
                     viewModel.toggleLock()
                 } label: {
                     Image(systemName: "lock.open")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(.white)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 27, height: 27)
                         .background(.white.opacity(0.14), in: Circle())
                 }
                 .accessibilityLabel("鎖定手勢")
@@ -576,15 +576,15 @@ struct CustomPlayerView: View {
                     faceFilters.showDrawer.toggle()
                     viewModel.userInteracted()
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Image(systemName: faceFilters.isEnabled ? "face.smiling" : "wand.and.stars")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text("濾鏡")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                     }
                     .foregroundColor(.white)
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 36)
+                    .padding(.horizontal, 8)
+                    .frame(height: 27)
                     .background(
                         (faceFilters.isEnabled ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.14)),
                         in: Capsule()
@@ -601,8 +601,8 @@ struct CustomPlayerView: View {
                         Text(settings.extensionLaunchMode == .mainApp ? "主App開" : "直開")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .frame(height: 36)
+                            .padding(.horizontal, 8)
+                            .frame(height: 27)
                             .background(.white.opacity(0.14), in: Capsule())
                     }
                     .accessibilityLabel("預設用主App開")
@@ -612,37 +612,54 @@ struct CustomPlayerView: View {
                             onHandoffToMainApp(false)
                         } label: {
                             Text("完整模式")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .frame(height: 36)
+                                .padding(.horizontal, 8)
+                                .frame(height: 27)
                                 .background(Color.accentColor.opacity(0.95), in: Capsule())
                         }
                     }
                 }
             }
         }
-        .padding(12)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 10)
+        .padding(.top, 10)
+        .padding(.bottom, isLandscape ? 4 : 8)
+        .background(
+            LinearGradient(
+                colors: [
+                    Color.black.opacity(0),
+                    Color.black.opacity(0.42),
+                    Color.black.opacity(0.68)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 
     private var scrubber: some View {
-        VStack(spacing: 6) {
+        HStack(spacing: 8) {
+            Text(TimeFormatting.clock(viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(minWidth: 38, alignment: .leading)
+
             GeometryReader { geo in
                 let width = max(geo.size.width, 1)
                 let progress = progressValue(viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime)
-                let thumb: CGFloat = viewModel.isScrubbing ? 22 : 16
+                let thumb: CGFloat = viewModel.isScrubbing ? 16 : 12
                 ZStack(alignment: .leading) {
                     Capsule()
                         .fill(Color.white.opacity(0.25))
-                        .frame(height: viewModel.isScrubbing ? 7 : 5)
+                        .frame(height: viewModel.isScrubbing ? 5 : 4)
                     Capsule()
                         .fill(Color.white)
-                        .frame(width: width * progress, height: viewModel.isScrubbing ? 7 : 5)
+                        .frame(width: width * progress, height: viewModel.isScrubbing ? 5 : 4)
                     Circle()
                         .fill(Color.white)
                         .frame(width: thumb, height: thumb)
-                        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
                         .offset(x: max(0, width * progress - thumb / 2))
                 }
                 .frame(maxHeight: .infinity)
@@ -659,20 +676,12 @@ struct CustomPlayerView: View {
                         }
                 )
             }
-            .frame(height: 44)
+            .frame(height: 22)
 
-            HStack {
-                Text(TimeFormatting.clock(viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime))
-                Spacer()
-                if viewModel.isLive {
-                    Text("直播")
-                } else {
-                    Text(TimeFormatting.clock(viewModel.duration))
-                    Text("-" + TimeFormatting.clock(max(viewModel.duration - (viewModel.isScrubbing ? viewModel.scrubTarget : viewModel.currentTime), 0)))
-                }
-            }
-            .font(.system(size: 12, weight: .medium, design: .rounded))
-            .foregroundColor(.white.opacity(0.9))
+            Text(viewModel.isLive ? "直播" : TimeFormatting.clock(viewModel.duration))
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(minWidth: 38, alignment: .trailing)
         }
     }
 
@@ -682,15 +691,15 @@ struct CustomPlayerView: View {
                 subtitleSession.toggle()
                 viewModel.userInteracted()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: "captions.bubble")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text("AI字幕")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 36)
+                .padding(.horizontal, 8)
+                .frame(height: 27)
                 .background(
                     (subtitleSession.isEnabled ? Color.accentColor.opacity(0.95) : Color.white.opacity(0.14)),
                     in: Capsule()
@@ -709,9 +718,9 @@ struct CustomPlayerView: View {
                 viewModel.userInteracted()
             } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.white)
-                    .frame(width: 32, height: 36)
+                    .frame(width: 27, height: 27)
                     .background(.white.opacity(0.14), in: Capsule())
             }
             .accessibilityLabel("AI 字幕選項")
