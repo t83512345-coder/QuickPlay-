@@ -98,6 +98,12 @@ struct SubtitleControlSheet: View {
                         .foregroundColor(.secondary)
                 }
 
+                if settings.subtitleEngine == .gemini {
+                    Section("Gemini API Key") {
+                        GeminiAPIKeyFields()
+                    }
+                }
+
                 Section("顯示方式") {
                     Picker("顯示方式", selection: $settings.subtitleDisplayMode) {
                         ForEach(SubtitleDisplayMode.allCases) { mode in

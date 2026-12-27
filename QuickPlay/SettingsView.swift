@@ -100,6 +100,14 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    GeminiAPIKeyFields()
+                } header: {
+                    Text("Gemini API")
+                } footer: {
+                    Text("把 Google AI Studio 的 Gemini API Key 貼在這裡。主 App 與 Action Extension 會共用這組 Key。選「Gemini API」引擎後，會直接聽音訊並產生繁中字幕。")
+                }
+
+                Section {
                     Picker("API 供應商", selection: $settings.cloudAPIProvider) {
                         ForEach(CloudAPIProvider.allCases) { provider in
                             Text(provider.title).tag(provider)

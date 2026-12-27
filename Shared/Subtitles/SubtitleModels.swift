@@ -4,6 +4,7 @@ enum SubtitleEngineKind: String, CaseIterable, Identifiable {
     case bundledWhisper
     case appleOnDevice
     case cloudAPI
+    case gemini
 
     var id: String { rawValue }
 
@@ -12,6 +13,7 @@ enum SubtitleEngineKind: String, CaseIterable, Identifiable {
         case .bundledWhisper: return "內建 Whisper（離線免下載）"
         case .appleOnDevice: return "iOS 內建免費"
         case .cloudAPI: return "API 高精度"
+        case .gemini: return "Gemini API"
         }
     }
 
@@ -23,7 +25,13 @@ enum SubtitleEngineKind: String, CaseIterable, Identifiable {
             return "使用 Apple 語音辨識與翻譯，不必填 API Key。"
         case .cloudAPI:
             return "使用 Groq、OpenAI 或自訂 OpenAI 相容 API，準確度較高。"
+        case .gemini:
+            return "使用 Google Gemini 直接聽音訊並翻成繁體中文，需填入 Gemini API Key。"
         }
+    }
+
+    var usesRemoteAudioAPI: Bool {
+        self == .cloudAPI || self == .gemini
     }
 }
 
@@ -154,6 +162,22 @@ enum SubtitleFontSize: String, CaseIterable, Identifiable {
     }
 }
 
+enum GeminiModelOption: String, CaseIterable, Identifiable {
+    case flash25 = "gemini-2.5-flash"
+    case flash20 = "gemini-2.0-flash"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .flash25: return "gemini-2.5-flash"
+        case .flash20: return "gemini-2.0-flash"
+        }
+    }
+
+    static let fallback = GeminiModelOption.flash20.rawValue
+}
+
 enum CloudAPIProvider: String, CaseIterable, Identifiable {
     case groq
     case openai
@@ -227,7 +251,7 @@ enum SubtitleRuntimeError: LocalizedError {
         case .speechUnavailable:
             return "目前無法使用語音辨識，請稍後再試或改用 API 高精度模式。"
         case .missingAPIKey:
-            return "請先在設定填入 API Key，才能使用高精度字幕。"
+            return "請先在設定填入 API Key，才能使用高精度字幕或 Gemini。"
         case .missingBaseURL:
             return "請先在設定填入自訂 API 的 Base URL。"
         case .drmProtected:

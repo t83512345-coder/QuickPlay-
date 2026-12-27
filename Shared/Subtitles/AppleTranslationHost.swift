@@ -80,7 +80,7 @@ private struct AppleTranslationHost18: View {
 
     private func refreshConfiguration() {
         guard session.isEnabled,
-              settings.subtitleEngine != .cloudAPI,
+              !settings.subtitleEngine.usesRemoteAudioAPI,
               settings.subtitleDisplayMode != .originalOnly,
               !settings.subtitleSourceLanguage.isAlreadyTraditionalChinese else {
             configuration = nil

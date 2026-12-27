@@ -4,6 +4,7 @@ struct WhisperSegment: Equatable {
     var start: Double
     var end: Double
     var text: String
+    var translation: String? = nil
 }
 
 struct WhisperTranscript: Equatable {

@@ -88,6 +88,8 @@ final class AppSettings: ObservableObject {
         static let cloudAPIBaseURL = "settings.cloudAPIBaseURL"
         static let whisperModel = "settings.whisperModel"
         static let translationModel = "settings.translationModel"
+        static let geminiAPIKey = "settings.geminiAPIKey"
+        static let geminiModel = "settings.geminiModel"
         static let hlsAudioFallbackEnabled = "settings.hlsAudioFallbackEnabled"
         static let extensionLaunchMode = "settings.extensionLaunchMode"
         static let interactiveAutoTakeover = "settings.interactiveAutoTakeover"
@@ -162,6 +164,14 @@ final class AppSettings: ObservableObject {
         didSet { SharedStore.set(translationModel, forKey: Key.translationModel) }
     }
 
+    @Published var geminiAPIKey: String {
+        didSet { SharedStore.set(geminiAPIKey, forKey: Key.geminiAPIKey) }
+    }
+
+    @Published var geminiModel: String {
+        didSet { SharedStore.set(geminiModel, forKey: Key.geminiModel) }
+    }
+
     @Published var hlsAudioFallbackEnabled: Bool {
         didSet { SharedStore.set(hlsAudioFallbackEnabled, forKey: Key.hlsAudioFallbackEnabled) }
     }
@@ -215,6 +225,8 @@ final class AppSettings: ObservableObject {
         cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? CloudAPIProvider.groq.defaultBaseURL
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? CloudAPIProvider.groq.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? CloudAPIProvider.groq.defaultTranslationModel
+        geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
+        geminiModel = SharedStore.string(forKey: Key.geminiModel) ?? GeminiModelOption.flash25.rawValue
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
         interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }
@@ -263,6 +275,8 @@ final class AppSettings: ObservableObject {
         cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? cloudAPIProvider.defaultBaseURL
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? cloudAPIProvider.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? cloudAPIProvider.defaultTranslationModel
+        geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
+        geminiModel = SharedStore.string(forKey: Key.geminiModel) ?? GeminiModelOption.flash25.rawValue
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
         interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }
