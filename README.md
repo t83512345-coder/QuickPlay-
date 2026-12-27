@@ -85,7 +85,7 @@ git push -u origin main
 
 編譯流程會：
 
-- 使用 `macos-15`
+- 使用 `macos-14`，並選用已安裝的最新 Xcode 16.x
 - 安裝 XcodeGen 與 CMake
 - 下載內建 Whisper 模型 `ggml-base-q5_1.bin`（不放進 Git），並編譯 whisper.cpp 靜態庫
 - 執行 `xcodegen generate`
