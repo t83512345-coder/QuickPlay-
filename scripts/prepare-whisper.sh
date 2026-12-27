@@ -13,7 +13,7 @@ MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q
 mkdir -p "$ROOT/Vendor" "$MODEL_DIR" "$OUT_DIR/lib" "$OUT_DIR/include"
 
 if [ ! -f "$MODEL_PATH" ] || [ "$(wc -c < "$MODEL_PATH" | tr -d ' ')" -lt 50000000 ]; then
-  echo "Downloading bundled Whisper model ggml-base-q5_1.bin…"
+  echo "Downloading bundled Whisper model ggml-base-q5_1.bin..."
   curl -L --fail --retry 4 --retry-delay 3 -o "$MODEL_PATH" "$MODEL_URL"
 fi
 MODEL_SIZE="$(wc -c < "$MODEL_PATH" | tr -d ' ')"
@@ -24,12 +24,12 @@ fi
 echo "Bundled model ready: $MODEL_PATH ($MODEL_SIZE bytes)"
 
 if [ ! -d "$SRC_DIR/.git" ]; then
-  echo "Cloning whisper.cpp $WHISPER_TAG…"
+  echo "Cloning whisper.cpp ${WHISPER_TAG}..."
   rm -rf "$SRC_DIR"
   git clone --depth 1 --branch "$WHISPER_TAG" https://github.com/ggml-org/whisper.cpp.git "$SRC_DIR"
 fi
 
-echo "Building whisper.cpp static libraries for iphoneos arm64…"
+echo "Building whisper.cpp static libraries for iphoneos arm64..."
 rm -rf "$BUILD_DIR"
 cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DCMAKE_SYSTEM_NAME=iOS \
