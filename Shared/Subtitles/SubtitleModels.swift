@@ -163,19 +163,34 @@ enum SubtitleFontSize: String, CaseIterable, Identifiable {
 }
 
 enum GeminiModelOption: String, CaseIterable, Identifiable {
-    case flash25 = "gemini-2.5-flash"
-    case flash20 = "gemini-2.0-flash"
+    case helium = "gemini-helium"
+    case hydrogen = "gemini-4-hydrogen"
+    case flash38 = "gemini-3.8-flash"
+    case flash36 = "gemini-3.6-flash"
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .flash25: return "gemini-2.5-flash"
-        case .flash20: return "gemini-2.0-flash"
-        }
-    }
+    var title: String { rawValue }
 
-    static let fallback = GeminiModelOption.flash20.rawValue
+    static let defaultModel = GeminiModelOption.helium.rawValue
+    static let fallbackChain = [
+        GeminiModelOption.helium.rawValue,
+        GeminiModelOption.hydrogen.rawValue,
+        GeminiModelOption.flash38.rawValue,
+        GeminiModelOption.flash36.rawValue
+    ]
+    static let retiredModels: Set<String> = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash"
+    ]
+
+    static func resolved(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || retiredModels.contains(trimmed) {
+            return defaultModel
+        }
+        return trimmed
+    }
 }
 
 enum CloudAPIProvider: String, CaseIterable, Identifiable {

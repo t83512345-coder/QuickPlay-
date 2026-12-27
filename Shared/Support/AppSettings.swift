@@ -226,9 +226,12 @@ final class AppSettings: ObservableObject {
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? CloudAPIProvider.groq.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? CloudAPIProvider.groq.defaultTranslationModel
         geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
-        geminiModel = SharedStore.string(forKey: Key.geminiModel) ?? GeminiModelOption.flash25.rawValue
+        geminiModel = GeminiModelOption.resolved(SharedStore.string(forKey: Key.geminiModel))
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
         interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
+        if SharedStore.string(forKey: Key.geminiModel) != geminiModel {
+            SharedStore.set(geminiModel, forKey: Key.geminiModel)
+        }
     }
 
     func applyProviderPreset(_ provider: CloudAPIProvider) {
@@ -276,7 +279,7 @@ final class AppSettings: ObservableObject {
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? cloudAPIProvider.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? cloudAPIProvider.defaultTranslationModel
         geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
-        geminiModel = SharedStore.string(forKey: Key.geminiModel) ?? GeminiModelOption.flash25.rawValue
+        geminiModel = GeminiModelOption.resolved(SharedStore.string(forKey: Key.geminiModel))
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
         interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }

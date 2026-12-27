@@ -1,6 +1,9 @@
 import Foundation
 
 enum GeminiSubtitleClient {
+    private static let cacheLock = NSLock()
+    private static var cachedWorkingModel: String?
+
     static func transcribeAndTranslate(
         fileData: Data,
         mimeType: String,
@@ -15,23 +18,77 @@ enum GeminiSubtitleClient {
             throw SubtitleRuntimeError.audioUnavailable("沒有可送給 Gemini 的音訊片段。")
         }
 
-        let preferred = settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primary = preferred.isEmpty ? GeminiModelOption.flash25.rawValue : preferred
-        do {
-            return try await request(
-                model: primary,
+        let preferred = GeminiModelOption.resolved(settings.geminiModel)
+        var candidates = modelCandidates(preferred: preferred)
+        var lastError: Error?
+
+        for model in candidates {
+            do {
+                let transcript = try await requestWithThinkingFallback(
+                    model: model,
+                    apiKey: apiKey,
+                    fileData: fileData,
+                    mimeType: mimeType,
+                    language: language
+                )
+                rememberWorkingModel(model)
+                return transcript
+            } catch let error as GeminiHTTPError where error.statusCode == 404 {
+                lastError = error
+                continue
+            }
+        }
+
+        if let discovered = try await discoverWorkingModel(apiKey: apiKey, excluding: Set(candidates)) {
+            let transcript = try await requestWithThinkingFallback(
+                model: discovered,
                 apiKey: apiKey,
                 fileData: fileData,
                 mimeType: mimeType,
                 language: language
             )
-        } catch let error as GeminiHTTPError where error.statusCode == 404 && primary != GeminiModelOption.fallback {
+            rememberWorkingModel(discovered)
+            return transcript
+        }
+
+        throw lastError ?? SubtitleRuntimeError.network("找不到指定的 Gemini 模型。")
+    }
+
+    private static func modelCandidates(preferred: String) -> [String] {
+        var ordered: [String] = []
+        if let cached = cachedModel(), !cached.isEmpty {
+            ordered.append(cached)
+        }
+        ordered.append(preferred)
+        ordered.append(contentsOf: GeminiModelOption.fallbackChain)
+        var seen = Set<String>()
+        return ordered.filter { seen.insert($0).inserted }
+    }
+
+    private static func requestWithThinkingFallback(
+        model: String,
+        apiKey: String,
+        fileData: Data,
+        mimeType: String,
+        language: SubtitleSourceLanguage
+    ) async throws -> WhisperTranscript {
+        do {
             return try await request(
-                model: GeminiModelOption.fallback,
+                model: model,
                 apiKey: apiKey,
                 fileData: fileData,
                 mimeType: mimeType,
-                language: language
+                language: language,
+                includeThinkingConfig: true
+            )
+        } catch let error as GeminiHTTPError where error.statusCode == 400 {
+            return try await request(
+                model: model,
+                apiKey: apiKey,
+                fileData: fileData,
+                mimeType: mimeType,
+                language: language,
+                includeThinkingConfig: false
             )
         }
     }
@@ -41,11 +98,23 @@ enum GeminiSubtitleClient {
         apiKey: String,
         fileData: Data,
         mimeType: String,
-        language: SubtitleSourceLanguage
+        language: SubtitleSourceLanguage,
+        includeThinkingConfig: Bool
     ) async throws -> WhisperTranscript {
-        let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+        let modelID = normalizedModelID(model)
+        let encodedModel = modelID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? modelID
         guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(encodedModel):generateContent") else {
             throw SubtitleRuntimeError.network("無法建立 Gemini 請求網址。")
+        }
+
+        var generationConfig: [String: Any] = [
+            "responseMimeType": "application/json",
+            "temperature": 0.1
+        ]
+        if includeThinkingConfig {
+            generationConfig["thinkingConfig"] = [
+                "thinkingLevel": "minimal"
+            ]
         }
 
         let payload: [String: Any] = [
@@ -63,10 +132,7 @@ enum GeminiSubtitleClient {
                     ]
                 ]
             ],
-            "generationConfig": [
-                "responseMimeType": "application/json",
-                "temperature": 0.1
-            ],
+            "generationConfig": generationConfig,
             "safetySettings": [
                 ["category": "HARM_CATEGORY_HARASSMENT", "threshold": "BLOCK_NONE"],
                 ["category": "HARM_CATEGORY_HATE_SPEECH", "threshold": "BLOCK_NONE"],
@@ -84,6 +150,39 @@ enum GeminiSubtitleClient {
         let (data, response) = try await URLSession.shared.data(for: request)
         try throwIfNeeded(response: response)
         return try parseTranscript(data)
+    }
+
+    private static func discoverWorkingModel(apiKey: String, excluding: Set<String>) async throws -> String? {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models") else {
+            return nil
+        }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "GET"
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        try throwIfNeeded(response: response)
+
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]] else {
+            return nil
+        }
+
+        let usable = models.compactMap { item -> String? in
+            let methods = item["supportedGenerationMethods"] as? [String] ?? []
+            guard methods.contains("generateContent") else { return nil }
+            let name = normalizedModelID(item["name"] as? String ?? "")
+            guard !name.isEmpty, !excluding.contains(name) else { return nil }
+            return name
+        }
+
+        let preferredTokens = ["helium", "hydrogen", "flash"]
+        for token in preferredTokens {
+            if let match = usable.first(where: { $0.lowercased().contains(token) }) {
+                return match
+            }
+        }
+        return usable.first
     }
 
     private static func prompt(for language: SubtitleSourceLanguage) -> String {
@@ -188,6 +287,14 @@ enum GeminiSubtitleClient {
         }
     }
 
+    private static func normalizedModelID(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix("models/") {
+            value.removeFirst("models/".count)
+        }
+        return value
+    }
+
     private static func stripCodeFence(_ text: String) -> String {
         var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleaned.hasPrefix("```") {
@@ -203,6 +310,18 @@ enum GeminiSubtitleClient {
         if let number = value as? NSNumber { return number.doubleValue }
         if let text = value as? String { return Double(text) }
         return nil
+    }
+
+    private static func cachedModel() -> String? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cachedWorkingModel
+    }
+
+    private static func rememberWorkingModel(_ model: String) {
+        cacheLock.lock()
+        cachedWorkingModel = normalizedModelID(model)
+        cacheLock.unlock()
     }
 }
 
