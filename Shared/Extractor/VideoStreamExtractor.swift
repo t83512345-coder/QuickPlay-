@@ -154,7 +154,7 @@ final class VideoStreamExtractor: NSObject, ObservableObject {
         let controller = WKUserContentController()
         controller.add(self, name: StreamSnifferScript.handlerName)
         let script = WKUserScript(
-            source: StreamSnifferScript.source,
+            source: StreamSnifferScript.source(interactive: false),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
@@ -692,16 +692,6 @@ extension VideoStreamExtractor: WKNavigationDelegate {
             if self.collected.isEmpty {
                 self.finish(.failure(ExtractionError.loadFailed(error.localizedDescription)))
                 self.tearDownWebView()
-            }
-        }
-    }
-}
-
-private extension WKHTTPCookieStore {
-    func allCookies() async -> [HTTPCookie] {
-        await withCheckedContinuation { continuation in
-            getAllCookies { cookies in
-                continuation.resume(returning: cookies)
             }
         }
     }

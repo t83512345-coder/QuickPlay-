@@ -12,9 +12,11 @@ final class AppleSpeechRecognizer: NSObject {
     private var task: SFSpeechRecognitionTask?
     private var localeIdentifier = "en-US"
     private var restartTask: Task<Void, Never>?
+    private var pauseTask: Task<Void, Never>?
     private var usingOnDevice = true
     private let lock = NSLock()
     private var running = false
+    private var lastCue = ""
 
     func start(localeIdentifier: String) async throws {
         stop()
@@ -46,6 +48,9 @@ final class AppleSpeechRecognizer: NSObject {
         running = false
         restartTask?.cancel()
         restartTask = nil
+        pauseTask?.cancel()
+        pauseTask = nil
+        lastCue = ""
         lock.lock()
         request?.endAudio()
         task?.cancel()
@@ -70,18 +75,34 @@ final class AppleSpeechRecognizer: NSObject {
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             guard let self, self.running else { return }
             if let result {
-                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
+                let cue = SubtitleCueFormatter.latestActiveCue(from: result.bestTranscription)
+                if !cue.isEmpty {
+                    self.lastCue = cue
                     if result.isFinal {
-                        self.onFinal?(text)
+                        self.onFinal?(cue)
                     } else {
-                        self.onPartial?(text)
+                        self.onPartial?(cue)
                     }
+                    self.schedulePauseRecycle(afterSentence: cue)
                 }
             }
             if let error {
                 self.handleRecognitionError(error)
             }
+        }
+    }
+
+    private func schedulePauseRecycle(afterSentence cue: String) {
+        pauseTask?.cancel()
+        let endsSentence = cue.last.map { ".?!。？！".contains($0) } ?? false
+        let delay: UInt64 = endsSentence ? 700_000_000 : 1_100_000_000
+        pauseTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard let self, !Task.isCancelled, self.running else { return }
+            if !self.lastCue.isEmpty {
+                self.onFinal?(self.lastCue)
+            }
+            self.recycleTask()
         }
     }
 
@@ -103,6 +124,9 @@ final class AppleSpeechRecognizer: NSObject {
 
     private func recycleTask() {
         guard running else { return }
+        pauseTask?.cancel()
+        pauseTask = nil
+        lastCue = ""
         lock.lock()
         request?.endAudio()
         task?.cancel()

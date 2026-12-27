@@ -20,6 +20,8 @@ final class SubtitleSession: ObservableObject {
 
     private let audioTap = PlayerAudioTap()
     private let speechRecognizer = AppleSpeechRecognizer()
+    private let whisperRecognizer = BundledWhisperRecognizer()
+    private var translationFallbackTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var fallbackTask: Task<Void, Never>?
     private var cloudTask: Task<Void, Never>?
@@ -36,6 +38,7 @@ final class SubtitleSession: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var lastEngineSignature = ""
     private var settingsRestartTask: Task<Void, Never>?
+    private var translationGeneration = 0
 
     init() {
         speechRecognizer.onPartial = { [weak self] text in
@@ -51,6 +54,21 @@ final class SubtitleSession: ObservableObject {
         speechRecognizer.onError = { [weak self] message in
             Task { @MainActor in
                 self?.statusText = "語音辨識暫時中斷：\(message)"
+            }
+        }
+        whisperRecognizer.onPartial = { [weak self] text in
+            Task { @MainActor in
+                self?.applyRecognized(text, isFinal: false)
+            }
+        }
+        whisperRecognizer.onFinal = { [weak self] text in
+            Task { @MainActor in
+                self?.applyRecognized(text, isFinal: true)
+            }
+        }
+        whisperRecognizer.onError = { [weak self] message in
+            Task { @MainActor in
+                self?.statusText = "內建 Whisper 暫時中斷：\(message)"
             }
         }
         audioTap.onFirstBuffer = { [weak self] in
@@ -113,7 +131,13 @@ final class SubtitleSession: ObservableObject {
         await waitUntilItemReady(item)
 
         let settings = AppSettings.shared
-        if settings.subtitleEngine == .cloudAPI {
+        if settings.subtitleEngine == .gemini {
+            if settings.geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                statusText = "請先在設定填入 Gemini API Key。"
+                isEnabled = false
+                return
+            }
+        } else if settings.subtitleEngine == .cloudAPI {
             if settings.cloudAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 statusText = SubtitleRuntimeError.missingAPIKey.localizedDescription
                 isEnabled = false
@@ -126,7 +150,7 @@ final class SubtitleSession: ObservableObject {
             }
         } else {
             do {
-                try await speechRecognizer.start(localeIdentifier: settings.subtitleSourceLanguage.speechLocaleIdentifier)
+                try await startOnDeviceRecognizer(settings: settings)
             } catch {
                 statusText = error.localizedDescription
                 isEnabled = false
@@ -146,7 +170,7 @@ final class SubtitleSession: ObservableObject {
                 await beginFallback(reason: "\(attachError)，正在改用 MP4 備援解碼…")
             } else {
                 captureMode = .liveTap
-                statusText = settings.subtitleEngine == .cloudAPI ? "AI 字幕已開啟，正在辨識語音…" : "AI 字幕已開啟"
+                statusText = settings.subtitleEngine.usesRemoteAudioAPI ? "AI 字幕已開啟，正在辨識語音…" : "AI 字幕已開啟"
                 startWatchdog()
             }
         }
@@ -188,9 +212,45 @@ final class SubtitleSession: ObservableObject {
     }
 
     func appleTranslationUnavailable(_ message: String) {
-        promptText = message
-        if translatedText.isEmpty {
-            translatedText = ""
+        promptText = nil
+        fallbackTranslateCurrent(reason: message)
+    }
+
+    func fallbackTranslateCurrent(reason: String? = nil) {
+        let source = originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isEnabled, !source.isEmpty else { return }
+        guard AppSettings.shared.subtitleDisplayMode != .originalOnly else { return }
+        if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
+            translatedText = source
+            return
+        }
+        translationFallbackTask?.cancel()
+        let generation = translationGeneration
+        translationFallbackTask = Task { [weak self] in
+            do {
+                let translated = try await InstantTranslationClient.translateToTraditionalChinese(
+                    source,
+                    sourceLanguage: AppSettings.shared.subtitleSourceLanguage.translationSourceIdentifier
+                )
+                await MainActor.run {
+                    guard let self, !Task.isCancelled else { return }
+                    guard self.translationGeneration == generation else { return }
+                    guard self.originalText == source || self.lastOriginalForTranslation == source else { return }
+                    self.translatedText = translated
+                    self.promptText = nil
+                    if reason != nil {
+                        self.statusText = nil
+                    }
+                }
+            } catch {
+                if Task.isCancelled { return }
+                let nsError = error as NSError
+                if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+                await MainActor.run {
+                    guard let self, self.translationGeneration == generation else { return }
+                    self.promptText = reason ?? "翻譯暫時無法使用，先顯示原文。"
+                }
+            }
         }
     }
 
@@ -294,41 +354,14 @@ final class SubtitleSession: ObservableObject {
     }
 
     private func consumeExtractedWindow(_ window: ExtractedAudioWindow) async {
-        if AppSettings.shared.subtitleEngine == .appleOnDevice {
+        if !AppSettings.shared.subtitleEngine.usesRemoteAudioAPI {
             feedPCMInSlices(window.buffer, at: window.start)
             return
         }
         if cloudBusy { return }
         cloudBusy = true
-        let language = AppSettings.shared.subtitleSourceLanguage.whisperLanguageCode
         do {
-            let transcript: WhisperTranscript
-            if let fileURL = window.fileURL, let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty {
-                do {
-                    transcript = try await CloudSubtitleClient.transcribe(
-                        fileData: fileData,
-                        fileName: window.fileName,
-                        mimeType: window.mimeType,
-                        language: language,
-                        settings: AppSettings.shared
-                    )
-                } catch {
-                    guard let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) else { throw error }
-                    transcript = try await CloudSubtitleClient.transcribe(
-                        wavData: wav,
-                        language: language,
-                        settings: AppSettings.shared
-                    )
-                }
-            } else if let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) {
-                transcript = try await CloudSubtitleClient.transcribe(
-                    wavData: wav,
-                    language: language,
-                    settings: AppSettings.shared
-                )
-            } else {
-                throw SubtitleRuntimeError.audioUnavailable("無法把擷取的音訊轉成 API 可上傳的格式。")
-            }
+            let transcript = try await transcribeRemoteWindow(window)
             await applyCloudTranscript(transcript, chunkStart: window.start)
         } catch {
             statusText = error.localizedDescription
@@ -338,18 +371,14 @@ final class SubtitleSession: ObservableObject {
 
     private func feedPCMInSlices(_ buffer: AVAudioPCMBuffer, at time: Double) {
         _ = time
-        if let converted = AudioPCM.convertToWhisperPCM(buffer) {
-            speechRecognizer.append(converted)
-        } else {
-            speechRecognizer.append(buffer)
-        }
+        appendOnDeviceAudio(buffer)
     }
 
     private func handlePCM(_ buffer: AVAudioPCMBuffer, at time: Double) {
         guard isEnabled else { return }
         let settings = AppSettings.shared
-        if settings.subtitleEngine == .appleOnDevice {
-            speechRecognizer.append(buffer)
+        if !settings.subtitleEngine.usesRemoteAudioAPI {
+            appendOnDeviceAudio(buffer)
             return
         }
 
@@ -369,15 +398,10 @@ final class SubtitleSession: ObservableObject {
         guard !cloudBusy else { return }
         guard let wav = AudioPCM.wavData(fromInt16Mono: buffer) else { return }
         cloudBusy = true
-        let language = AppSettings.shared.subtitleSourceLanguage.whisperLanguageCode
         cloudTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let transcript = try await CloudSubtitleClient.transcribe(
-                    wavData: wav,
-                    language: language,
-                    settings: AppSettings.shared
-                )
+                let transcript = try await self.transcribeRemoteWAV(wav)
                 await self.applyCloudTranscript(transcript, chunkStart: start)
             } catch {
                 await MainActor.run {
@@ -390,6 +414,48 @@ final class SubtitleSession: ObservableObject {
         }
     }
 
+    private func transcribeRemoteWindow(_ window: ExtractedAudioWindow) async throws -> WhisperTranscript {
+        if let fileURL = window.fileURL, let fileData = try? Data(contentsOf: fileURL), !fileData.isEmpty {
+            do {
+                return try await transcribeRemoteFile(fileData, fileName: window.fileName, mimeType: window.mimeType)
+            } catch {
+                let message = error.localizedDescription
+                if message.contains("Gemini API Key") || message.contains("過於頻繁") || message.contains("沒有權限") {
+                    throw error
+                }
+                guard let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) else { throw error }
+                return try await transcribeRemoteWAV(wav)
+            }
+        }
+        guard let wav = AudioPCM.wavData(fromInt16Mono: window.buffer) else {
+            throw SubtitleRuntimeError.audioUnavailable("無法把擷取的音訊轉成 API 可上傳的格式。")
+        }
+        return try await transcribeRemoteWAV(wav)
+    }
+
+    private func transcribeRemoteWAV(_ wav: Data) async throws -> WhisperTranscript {
+        try await transcribeRemoteFile(wav, fileName: "chunk.wav", mimeType: "audio/wav")
+    }
+
+    private func transcribeRemoteFile(_ fileData: Data, fileName: String, mimeType: String) async throws -> WhisperTranscript {
+        let settings = AppSettings.shared
+        if settings.subtitleEngine == .gemini {
+            return try await GeminiSubtitleClient.transcribeAndTranslate(
+                fileData: fileData,
+                mimeType: mimeType,
+                language: settings.subtitleSourceLanguage,
+                settings: settings
+            )
+        }
+        return try await CloudSubtitleClient.transcribe(
+            fileData: fileData,
+            fileName: fileName,
+            mimeType: mimeType,
+            language: settings.subtitleSourceLanguage.whisperLanguageCode,
+            settings: settings
+        )
+    }
+
     private func applyCloudTranscript(_ transcript: WhisperTranscript, chunkStart: Double) async {
         let pieces: [WhisperSegment]
         if transcript.segments.isEmpty, !transcript.text.isEmpty {
@@ -399,21 +465,34 @@ final class SubtitleSession: ObservableObject {
         }
 
         for piece in pieces {
-            var translated: String?
-            if AppSettings.shared.subtitleDisplayMode != .originalOnly {
-                if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
-                    translated = piece.text
-                } else {
-                    translated = try? await CloudSubtitleClient.translateToTraditionalChinese(piece.text, settings: AppSettings.shared)
+            let split = SubtitleCueFormatter.sentences(from: piece.text)
+            let span = max(piece.end - piece.start, 0.8)
+            let slice = span / Double(max(split.count, 1))
+            for (index, sentence) in split.enumerated() {
+                var translated: String?
+                if AppSettings.shared.subtitleDisplayMode != .originalOnly {
+                    if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
+                        translated = sentence
+                    } else if AppSettings.shared.subtitleEngine == .gemini {
+                        if split.count == 1 {
+                            translated = piece.translation
+                        } else if let ready = piece.translation {
+                            let translatedParts = SubtitleCueFormatter.sentences(from: ready)
+                            translated = index < translatedParts.count ? translatedParts[index] : ready
+                        }
+                    } else {
+                        translated = try? await CloudSubtitleClient.translateToTraditionalChinese(sentence, settings: AppSettings.shared)
+                    }
                 }
+                let start = piece.start + slice * Double(index)
+                let cue = SubtitleCue(
+                    original: sentence,
+                    translated: translated,
+                    start: chunkStart + start,
+                    end: chunkStart + start + max(slice, 0.8)
+                )
+                cues.append(cue)
             }
-            let cue = SubtitleCue(
-                original: piece.text,
-                translated: translated,
-                start: chunkStart + piece.start,
-                end: chunkStart + max(piece.end, piece.start + 0.8)
-            )
-            cues.append(cue)
         }
         let cueLimit = AppIdentity.isAppExtension ? 20 : 40
         if cues.count > cueLimit {
@@ -426,25 +505,44 @@ final class SubtitleSession: ObservableObject {
     }
 
     private func applyRecognized(_ text: String, isFinal: Bool) {
-        originalText = text
-        lastOriginalForTranslation = text
-        if AppSettings.shared.subtitleEngine == .appleOnDevice {
+        let cue = SubtitleCueFormatter.latestCue(from: text)
+        guard !cue.isEmpty else { return }
+
+        let cueChanged = cue != originalText
+        originalText = cue
+        lastOriginalForTranslation = cue
+        if cueChanged {
+            translatedText = ""
+            translationFallbackTask?.cancel()
+            translationGeneration += 1
+        }
+        if !AppSettings.shared.subtitleEngine.usesRemoteAudioAPI {
             if AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
-                translatedText = text
-            } else if AppSettings.shared.subtitleDisplayMode != .originalOnly {
+                translatedText = cue
+            } else if AppSettings.shared.subtitleDisplayMode != .originalOnly, cueChanged || translatedText.isEmpty {
                 translationTick += 1
+                if #unavailable(iOS 18.0) {
+                    fallbackTranslateCurrent()
+                } else {
+                    let snapshot = cue
+                    let generation = translationGeneration
+                    Task { [weak self] in
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        guard let self, self.originalText == snapshot, self.translationGeneration == generation, self.translatedText.isEmpty else { return }
+                        self.fallbackTranslateCurrent()
+                    }
+                }
             }
         }
-        if isFinal {
-            scheduleCueHide()
-        }
+        scheduleCueHide()
         if statusText == "AI 字幕已開啟" || statusText == "正在啟動 AI 字幕…" {
             statusText = nil
         }
+        _ = isFinal
     }
 
     private func refreshVisibleCue(at time: Double) {
-        guard AppSettings.shared.subtitleEngine == .cloudAPI else { return }
+        guard AppSettings.shared.subtitleEngine.usesRemoteAudioAPI else { return }
         guard time.isFinite else { return }
         if let cue = cues.last(where: { time + 0.15 >= $0.start && time - 0.35 <= $0.end + 1.1 }) {
             originalText = cue.original
@@ -458,20 +556,48 @@ final class SubtitleSession: ObservableObject {
         cues.removeAll { $0.end < time - 1 || $0.start > time + 8 }
         originalText = ""
         translatedText = ""
-        if AppSettings.shared.subtitleEngine == .appleOnDevice {
+        if !AppSettings.shared.subtitleEngine.usesRemoteAudioAPI {
             speechRecognizer.stop()
+            whisperRecognizer.stop()
             Task {
-                try? await speechRecognizer.start(localeIdentifier: AppSettings.shared.subtitleSourceLanguage.speechLocaleIdentifier)
+                try? await startOnDeviceRecognizer(settings: AppSettings.shared)
             }
         }
     }
 
     private func prepareAppleTranslationPrompt() {
-        if #unavailable(iOS 18.0) {
-            promptText = "目前系統低於 iOS 18，無法使用內建翻譯。先顯示原文；可改用 API 高精度模式取得繁中字幕。"
-        } else if AppSettings.shared.subtitleDisplayMode != .originalOnly,
-                  !AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
-            promptText = "若尚未下載翻譯語言包，會先顯示原文。可到系統設定下載語言，或改用 API 高精度模式。"
+        if AppSettings.shared.subtitleDisplayMode != .originalOnly,
+           !AppSettings.shared.subtitleSourceLanguage.isAlreadyTraditionalChinese {
+            promptText = "翻譯：自動（本機離線＋免 Key 即時備援）"
+        }
+    }
+
+    private func startOnDeviceRecognizer(settings: AppSettings) async throws {
+        if settings.subtitleEngine == .bundledWhisper, BundledWhisperSupport.canUseBundledWhisper {
+            do {
+                try whisperRecognizer.start(languageCode: settings.subtitleSourceLanguage.whisperLanguageCode)
+                statusText = "內建 Whisper 已開啟"
+                return
+            } catch {
+                statusText = "內建 Whisper 無法啟動，改用 iOS 語音辨識…"
+            }
+        } else if settings.subtitleEngine == .bundledWhisper {
+            statusText = AppIdentity.isAppExtension
+                ? "Action Extension 改用 iOS 語音辨識；完整模式可使用內建 Whisper。"
+                : "尚未內建 Whisper 模型，改用 iOS 語音辨識…"
+        }
+        try await speechRecognizer.start(localeIdentifier: settings.subtitleSourceLanguage.speechLocaleIdentifier)
+    }
+
+    private func appendOnDeviceAudio(_ buffer: AVAudioPCMBuffer) {
+        if AppSettings.shared.subtitleEngine == .bundledWhisper, BundledWhisperSupport.canUseBundledWhisper {
+            whisperRecognizer.append(buffer)
+            return
+        }
+        if let converted = AudioPCM.convertToWhisperPCM(buffer) {
+            speechRecognizer.append(converted)
+        } else {
+            speechRecognizer.append(buffer)
         }
     }
 
@@ -513,6 +639,8 @@ final class SubtitleSession: ObservableObject {
             settings.resolvedAPIBaseURL,
             settings.whisperModel,
             settings.translationModel,
+            settings.geminiAPIKey,
+            settings.geminiModel,
             settings.hlsAudioFallbackEnabled ? "1" : "0"
         ].joined(separator: "|")
     }
@@ -520,11 +648,12 @@ final class SubtitleSession: ObservableObject {
     private func scheduleCueHide() {
         hideCueTask?.cancel()
         hideCueTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_400_000_000)
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
             guard let self, !Task.isCancelled else { return }
-            if AppSettings.shared.subtitleEngine == .appleOnDevice {
+            if !AppSettings.shared.subtitleEngine.usesRemoteAudioAPI {
                 self.originalText = ""
                 self.translatedText = ""
+                self.translationFallbackTask?.cancel()
             }
         }
     }
@@ -538,7 +667,10 @@ final class SubtitleSession: ObservableObject {
         fallbackTask = nil
         cloudTask = nil
         hideCueTask = nil
+        translationFallbackTask?.cancel()
+        translationFallbackTask = nil
         speechRecognizer.stop()
+        whisperRecognizer.stop()
         audioTap.detach(from: player?.currentItem)
         pendingCloudPCM = nil
         cloudBusy = false

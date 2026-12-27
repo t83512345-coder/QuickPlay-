@@ -77,10 +77,34 @@ struct SettingsView: View {
                     }
 
                     Toggle("HLS 音訊擷取備援", isOn: $settings.hlsAudioFallbackEnabled)
+                    LabeledContent("內建 Whisper 多國語音模型") {
+                        Text(BundledWhisperSupport.modelStatusText)
+                            .foregroundColor(.secondary)
+                    }
+                    LabeledContent("翻譯") {
+                        Text("自動（本機離線＋免 Key 即時備援）")
+                            .foregroundColor(.secondary)
+                    }
                 } header: {
                     Text("AI 字幕與翻譯")
                 } footer: {
-                    Text("預設使用 iOS 內建免費引擎。播放器底部可點「AI字幕」開關，長按或點旁邊的選項可快速切換語言、引擎與顯示方式。HLS 若無法即時擷取音訊，會自動改下載片段解碼。")
+                    Text("主 App 預設使用內建 Whisper，不必等待系統下載語音包。翻譯會先用本機離線語言包，尚未下載時自動改用免 Key 即時備援，第一次啟動就能看到繁中字幕。播放器底部可點「AI字幕」開關。HLS 若無法即時擷取音訊，會自動改下載片段解碼。")
+                }
+
+                Section {
+                    Toggle("互動抓片自動接管", isOn: $settings.interactiveAutoTakeover)
+                } header: {
+                    Text("萬用互動網頁抓片")
+                } footer: {
+                    Text("背景解析失敗時會自動改開互動網頁。你可在頁面裡登入、關閉彈窗或點擊播放，偵測到影片後點「接管播放」。")
+                }
+
+                Section {
+                    GeminiAPIKeyFields()
+                } header: {
+                    Text("Gemini API")
+                } footer: {
+                    Text("把 Google AI Studio 的 Gemini API Key 貼在這裡。主 App 與 Action Extension 會共用這組 Key。選「Gemini API」引擎後，會直接聽音訊並產生繁中字幕。")
                 }
 
                 Section {

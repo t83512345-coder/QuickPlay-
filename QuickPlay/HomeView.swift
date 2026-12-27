@@ -64,6 +64,17 @@ struct HomeView: View {
             .buttonStyle(.borderedProminent)
             .disabled(pastedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
+            Button {
+                playPasted(interactive: true)
+            } label: {
+                Text("網頁手動抓片")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            }
+            .buttonStyle(.bordered)
+            .disabled(pastedURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
             if let pasteError {
                 Text(pasteError)
                     .font(.footnote)
@@ -134,14 +145,14 @@ struct HomeView: View {
         .listStyle(.insetGrouped)
     }
 
-    private func playPasted() {
+    private func playPasted(interactive: Bool = false) {
         pasteError = nil
         let raw = pastedURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = normalizedURL(from: raw) else {
             pasteError = "請輸入有效的 http 或 https 網址。"
             return
         }
-        onPlay(PlaybackRequest(pageURL: url, startAt: nil, source: "paste"))
+        onPlay(PlaybackRequest(pageURL: url, startAt: nil, source: "paste", preferInteractiveCapture: interactive))
     }
 
     private func normalizedURL(from raw: String) -> URL? {

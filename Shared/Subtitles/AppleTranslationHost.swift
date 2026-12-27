@@ -54,12 +54,16 @@ private struct AppleTranslationHost18: View {
                     }
                 } catch {
                     await MainActor.run {
-                        session.appleTranslationUnavailable("翻譯語言包尚未就緒，先顯示原文。請到系統設定下載語言，或改用 API 高精度模式。")
+                        session.appleTranslationUnavailable("本機翻譯語言包尚未就緒，改用免 Key 即時翻譯。")
                     }
                 }
             }
             .onAppear(perform: refreshConfiguration)
             .onChange(of: session.translationTick) { _ in
+                refreshConfiguration()
+                configuration?.invalidate()
+            }
+            .onChange(of: session.originalText) { _ in
                 refreshConfiguration()
                 configuration?.invalidate()
             }
@@ -76,7 +80,7 @@ private struct AppleTranslationHost18: View {
 
     private func refreshConfiguration() {
         guard session.isEnabled,
-              settings.subtitleEngine == .appleOnDevice,
+              !settings.subtitleEngine.usesRemoteAudioAPI,
               settings.subtitleDisplayMode != .originalOnly,
               !settings.subtitleSourceLanguage.isAlreadyTraditionalChinese else {
             configuration = nil

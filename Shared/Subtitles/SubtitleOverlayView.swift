@@ -19,28 +19,31 @@ struct SubtitleOverlayView: View {
             }
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, controlsVisible ? 148 : 28)
+        .padding(.bottom, controlsVisible ? 78 : 22)
         .animation(.easeInOut(duration: 0.18), value: controlsVisible)
+        .animation(.easeInOut(duration: 0.16), value: session.visiblePrimaryText)
         .allowsHitTesting(false)
     }
 
     private var subtitlePill: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             Text(session.visiblePrimaryText)
                 .font(.system(size: settings.subtitleFontSize.primaryPointSize, weight: .semibold))
                 .foregroundColor(.white)
                 .multilineTextAlignment(.center)
+                .lineLimit(2)
                 .shadow(color: .black.opacity(0.55), radius: 1, y: 1)
             if let secondary = session.visibleSecondaryText {
                 Text(secondary)
                     .font(.system(size: settings.subtitleFontSize.secondaryPointSize, weight: .medium))
                     .foregroundColor(.white.opacity(0.86))
                     .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(maxWidth: 640)
     }
 
@@ -93,6 +96,12 @@ struct SubtitleControlSheet: View {
                     Text(settings.subtitleEngine.subtitle)
                         .font(.footnote)
                         .foregroundColor(.secondary)
+                }
+
+                if settings.subtitleEngine == .gemini {
+                    Section("Gemini API Key") {
+                        GeminiAPIKeyFields()
+                    }
                 }
 
                 Section("顯示方式") {

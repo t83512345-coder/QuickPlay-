@@ -89,6 +89,48 @@ enum AudioPCM {
         return output
     }
 
+    static func convertToWhisperFloat32(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        guard let targetFormat = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: whisperSampleRate,
+            channels: 1,
+            interleaved: false
+        ) else {
+            return nil
+        }
+
+        if buffer.format.sampleRate == whisperSampleRate,
+           buffer.format.channelCount == 1,
+           buffer.format.commonFormat == .pcmFormatFloat32 {
+            return copyBuffer(buffer)
+        }
+
+        guard let converter = AVAudioConverter(from: buffer.format, to: targetFormat) else {
+            return nil
+        }
+
+        let ratio = targetFormat.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up) + 32)
+        guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: max(capacity, 1)) else {
+            return nil
+        }
+
+        var consumed = false
+        var error: NSError?
+        let status = converter.convert(to: output, error: &error) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+
+        guard status != .error, output.frameLength > 0 else { return nil }
+        return output
+    }
+
     static func wavData(fromInt16Mono buffer: AVAudioPCMBuffer) -> Data? {
         guard let channel = buffer.int16ChannelData else { return nil }
         let frameCount = Int(buffer.frameLength)

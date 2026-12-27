@@ -88,8 +88,11 @@ final class AppSettings: ObservableObject {
         static let cloudAPIBaseURL = "settings.cloudAPIBaseURL"
         static let whisperModel = "settings.whisperModel"
         static let translationModel = "settings.translationModel"
+        static let geminiAPIKey = "settings.geminiAPIKey"
+        static let geminiModel = "settings.geminiModel"
         static let hlsAudioFallbackEnabled = "settings.hlsAudioFallbackEnabled"
         static let extensionLaunchMode = "settings.extensionLaunchMode"
+        static let interactiveAutoTakeover = "settings.interactiveAutoTakeover"
     }
 
     @Published var launchMode: LaunchMode {
@@ -161,8 +164,20 @@ final class AppSettings: ObservableObject {
         didSet { SharedStore.set(translationModel, forKey: Key.translationModel) }
     }
 
+    @Published var geminiAPIKey: String {
+        didSet { SharedStore.set(geminiAPIKey, forKey: Key.geminiAPIKey) }
+    }
+
+    @Published var geminiModel: String {
+        didSet { SharedStore.set(geminiModel, forKey: Key.geminiModel) }
+    }
+
     @Published var hlsAudioFallbackEnabled: Bool {
         didSet { SharedStore.set(hlsAudioFallbackEnabled, forKey: Key.hlsAudioFallbackEnabled) }
+    }
+
+    @Published var interactiveAutoTakeover: Bool {
+        didSet { SharedStore.set(interactiveAutoTakeover, forKey: Key.interactiveAutoTakeover) }
     }
 
     var resolvedAPIBaseURL: String {
@@ -190,8 +205,9 @@ final class AppSettings: ObservableObject {
 
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
 
-        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
-        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+        let defaultEngine = BundledWhisperSupport.canUseBundledWhisper ? SubtitleEngineKind.bundledWhisper : .appleOnDevice
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? defaultEngine.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? defaultEngine
 
         let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
         subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
@@ -209,7 +225,13 @@ final class AppSettings: ObservableObject {
         cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? CloudAPIProvider.groq.defaultBaseURL
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? CloudAPIProvider.groq.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? CloudAPIProvider.groq.defaultTranslationModel
+        geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
+        geminiModel = GeminiModelOption.resolved(SharedStore.string(forKey: Key.geminiModel))
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
+        interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
+        if SharedStore.string(forKey: Key.geminiModel) != geminiModel {
+            SharedStore.set(geminiModel, forKey: Key.geminiModel)
+        }
     }
 
     func applyProviderPreset(_ provider: CloudAPIProvider) {
@@ -241,8 +263,9 @@ final class AppSettings: ObservableObject {
         scrubSensitivity = ScrubSensitivity(rawValue: scrubRaw) ?? .medium
         showChromeReturnButton = SharedStore.bool(forKey: Key.showChromeReturn, default: true)
 
-        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? SubtitleEngineKind.appleOnDevice.rawValue
-        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? .appleOnDevice
+        let defaultEngine = BundledWhisperSupport.canUseBundledWhisper ? SubtitleEngineKind.bundledWhisper : .appleOnDevice
+        let engineRaw = SharedStore.string(forKey: Key.subtitleEngine) ?? defaultEngine.rawValue
+        subtitleEngine = SubtitleEngineKind(rawValue: engineRaw) ?? defaultEngine
         let languageRaw = SharedStore.string(forKey: Key.subtitleSourceLanguage) ?? SubtitleSourceLanguage.english.rawValue
         subtitleSourceLanguage = SubtitleSourceLanguage(rawValue: languageRaw) ?? .english
         let displayRaw = SharedStore.string(forKey: Key.subtitleDisplayMode) ?? SubtitleDisplayMode.bilingual.rawValue
@@ -255,6 +278,9 @@ final class AppSettings: ObservableObject {
         cloudAPIBaseURL = SharedStore.string(forKey: Key.cloudAPIBaseURL) ?? cloudAPIProvider.defaultBaseURL
         whisperModel = SharedStore.string(forKey: Key.whisperModel) ?? cloudAPIProvider.defaultWhisperModel
         translationModel = SharedStore.string(forKey: Key.translationModel) ?? cloudAPIProvider.defaultTranslationModel
+        geminiAPIKey = SharedStore.string(forKey: Key.geminiAPIKey) ?? ""
+        geminiModel = GeminiModelOption.resolved(SharedStore.string(forKey: Key.geminiModel))
         hlsAudioFallbackEnabled = SharedStore.bool(forKey: Key.hlsAudioFallbackEnabled, default: true)
+        interactiveAutoTakeover = SharedStore.bool(forKey: Key.interactiveAutoTakeover, default: false)
     }
 }

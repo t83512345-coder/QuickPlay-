@@ -1,25 +1,37 @@
 import Foundation
 
 enum SubtitleEngineKind: String, CaseIterable, Identifiable {
+    case bundledWhisper
     case appleOnDevice
     case cloudAPI
+    case gemini
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .bundledWhisper: return "內建 Whisper（離線免下載）"
         case .appleOnDevice: return "iOS 內建免費"
         case .cloudAPI: return "API 高精度"
+        case .gemini: return "Gemini API"
         }
     }
 
     var subtitle: String {
         switch self {
+        case .bundledWhisper:
+            return "使用 App 內建的多國 Whisper 模型，不必等待系統下載語音包。Action Extension 記憶體有限時會自動改用 iOS 語音辨識。"
         case .appleOnDevice:
             return "使用 Apple 語音辨識與翻譯，不必填 API Key。"
         case .cloudAPI:
             return "使用 Groq、OpenAI 或自訂 OpenAI 相容 API，準確度較高。"
+        case .gemini:
+            return "使用 Google Gemini 直接聽音訊並翻成繁體中文，需填入 Gemini API Key。"
         }
+    }
+
+    var usesRemoteAudioAPI: Bool {
+        self == .cloudAPI || self == .gemini
     }
 }
 
@@ -150,6 +162,37 @@ enum SubtitleFontSize: String, CaseIterable, Identifiable {
     }
 }
 
+enum GeminiModelOption: String, CaseIterable, Identifiable {
+    case helium = "gemini-helium"
+    case hydrogen = "gemini-4-hydrogen"
+    case flash38 = "gemini-3.8-flash"
+    case flash36 = "gemini-3.6-flash"
+
+    var id: String { rawValue }
+
+    var title: String { rawValue }
+
+    static let defaultModel = GeminiModelOption.helium.rawValue
+    static let fallbackChain = [
+        GeminiModelOption.helium.rawValue,
+        GeminiModelOption.hydrogen.rawValue,
+        GeminiModelOption.flash38.rawValue,
+        GeminiModelOption.flash36.rawValue
+    ]
+    static let retiredModels: Set<String> = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash"
+    ]
+
+    static func resolved(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty || retiredModels.contains(trimmed) {
+            return defaultModel
+        }
+        return trimmed
+    }
+}
+
 enum CloudAPIProvider: String, CaseIterable, Identifiable {
     case groq
     case openai
@@ -223,7 +266,7 @@ enum SubtitleRuntimeError: LocalizedError {
         case .speechUnavailable:
             return "目前無法使用語音辨識，請稍後再試或改用 API 高精度模式。"
         case .missingAPIKey:
-            return "請先在設定填入 API Key，才能使用高精度字幕。"
+            return "請先在設定填入 API Key，才能使用高精度字幕或 Gemini。"
         case .missingBaseURL:
             return "請先在設定填入自訂 API 的 Base URL。"
         case .drmProtected:

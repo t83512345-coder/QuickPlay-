@@ -4,6 +4,7 @@ import UIKit
 enum PlaybackPhase: Equatable {
     case idle
     case extracting
+    case interactiveCapture
     case picking
     case playing
     case failed(String)
@@ -20,6 +21,7 @@ final class PlaybackCoordinator: ObservableObject {
 
     let extractor = VideoStreamExtractor()
     let playerModel = PlayerViewModel()
+    @Published var captureSession: InteractiveCaptureSession?
 
     private var extractTask: Task<Void, Never>?
     private var liveWatchTask: Task<Void, Never>?
@@ -31,12 +33,37 @@ final class PlaybackCoordinator: ObservableObject {
         selectedStream = nil
         upgradeOffer = nil
         upgradeToast = nil
-        phase = .extracting
+        captureSession?.tearDown()
+        captureSession = nil
         extractTask?.cancel()
         liveWatchTask?.cancel()
+        if request.preferInteractiveCapture {
+            openInteractiveCapture()
+            return
+        }
+        phase = .extracting
         extractTask = Task { [weak self] in
             await self?.runExtraction(request)
         }
+    }
+
+    func openInteractiveCapture() {
+        guard let request else { return }
+        extractor.cancel()
+        extractTask?.cancel()
+        liveWatchTask?.cancel()
+        playerModel.teardown()
+        let session = InteractiveCaptureSession(pageURL: request.pageURL)
+        session.autoTakeover = AppSettings.shared.interactiveAutoTakeover
+        captureSession = session
+        phase = .interactiveCapture
+    }
+
+    func playCaptured(result: ExtractionResult, stream: VideoStream) {
+        extraction = result
+        captureSession?.tearDown()
+        captureSession = nil
+        play(stream)
     }
 
     func cancelExtraction() {
@@ -87,6 +114,8 @@ final class PlaybackCoordinator: ObservableObject {
         extractTask?.cancel()
         liveWatchTask?.cancel()
         extractor.cancel()
+        captureSession?.tearDown()
+        captureSession = nil
         playerModel.teardown()
         phase = .idle
     }
@@ -122,13 +151,17 @@ final class PlaybackCoordinator: ObservableObject {
             } else if result.drmDetected {
                 phase = .failed(ExtractionError.drmProtected.localizedDescription)
             } else {
-                phase = .failed(ExtractionError.noPlayableStream.localizedDescription)
+                openInteractiveCapture()
             }
         } catch is CancellationError {
             phase = .failed(ExtractionError.cancelled.localizedDescription)
         } catch {
             if Task.isCancelled { return }
-            phase = .failed(error.localizedDescription)
+            if let extractionError = error as? ExtractionError, extractionError == .drmProtected || extractionError == .cancelled {
+                phase = .failed(extractionError.localizedDescription)
+            } else {
+                openInteractiveCapture()
+            }
         }
     }
 
@@ -227,8 +260,25 @@ private struct PlaybackFlowContent: View {
                     onCancel: {
                         coordinator.cancelExtraction()
                         onClose()
+                    },
+                    secondaryTitle: "網頁手動抓片",
+                    onSecondary: {
+                        coordinator.openInteractiveCapture()
                     }
                 )
+            case .interactiveCapture:
+                if let session = coordinator.captureSession {
+                    InteractiveCaptureView(
+                        session: session,
+                        onTakeover: { result, stream in
+                            coordinator.playCaptured(result: result, stream: stream)
+                        },
+                        onClose: {
+                            coordinator.shutdown()
+                            onClose()
+                        }
+                    )
+                }
             case .picking:
                 streamChoice
             case .playing:
@@ -271,6 +321,9 @@ private struct PlaybackFlowContent: View {
                         },
                         onDismissUpgrade: {
                             coordinator.dismissUpgrade()
+                        },
+                        onManualCapture: {
+                            coordinator.openInteractiveCapture()
                         }
                     )
                 }
@@ -278,7 +331,9 @@ private struct PlaybackFlowContent: View {
                 PlaybackErrorView(
                     message: message,
                     onRetry: { coordinator.retry() },
-                    onClose: onClose
+                    onClose: onClose,
+                    secondaryTitle: "網頁手動抓片",
+                    onSecondary: { coordinator.openInteractiveCapture() }
                 )
             }
         }

@@ -20,11 +20,17 @@ QuickPlay 是一款給自己用的 iPhone 影片播放器。你可以在 Chrome 
   - 長按：暫時加速（預設 2.0x）。
   - 底部有大面積進度條、播放速度、鎖定、旋轉、來源選擇。
   - 自動記住每個網址的播放進度。
-- **AI 字幕與翻譯**（V2）
-  - 播放器底部可點 **AI字幕** 開關。預設使用 iOS 內建免費語音辨識，並在 iOS 18 以上用系統翻譯轉成繁體中文。
-  - 也可改用 Groq / OpenAI / 自訂 OpenAI 相容 API 做高精度辨識與翻譯。
+- **AI 字幕與翻譯**（V2 / V3）
+  - 播放器底部可點 **AI字幕** 開關。V3 主 App 預設使用 **內建 Whisper（離線免下載）**，不必等待系統下載語音包。
+  - 翻譯會先用 Apple 本機離線語言包；若尚未下載，會自動改用免 Key 即時備援，第一次啟動就能看到繁中字幕。
+  - 也可改用 iOS 內建語音辨識，或 Groq / OpenAI / 自訂 OpenAI 相容 API 做高精度辨識與翻譯。
   - 支援雙語、僅繁中、僅原文；字幕會在控制列出現時自動上移，避免擋住進度條。
-  - HLS 若無法即時擷取音訊，會自動改下載片段解碼。Action Extension 因記憶體限制，會請你改開完整模式並自動開啟字幕。
+  - HLS 若無法即時擷取音訊，會自動改下載片段解碼。Action Extension 因記憶體限制，會改用 iOS 語音辨識，或請你改開完整模式。
+- **萬用互動網頁抓片**（V3）
+  - 背景解析仍會先快速嘗試。若遇到年齡確認、Cloudflare、登入或需要手動點播放，會自動改開可互動的網頁。
+  - 首頁、載入畫面與播放器都有 **網頁手動抓片**。偵測到非廣告 `.m3u8` / `.mp4` 後，會帶上即時 Cookie、Referer、User-Agent，並顯示 **偵測到影片 · 接管播放**。
+- **即時人臉濾鏡特效**（V3）
+  - 播放器 HUD 有 **濾鏡**。關閉時走原本的 `AVPlayerLayer`；開啟後以 Metal 即時處理磨皮、瘦臉、大眼、嬰兒化、年輕化、老化，並保留手勢、字幕、PiP 與適應 / 填充。
 - 介面為繁體中文。
 
 ---
@@ -79,10 +85,12 @@ git push -u origin main
 
 編譯流程會：
 
-- 使用 `macos-15`
-- 安裝 XcodeGen
+- 使用 `macos-15`，並選用已安裝的最新 Xcode 16.x
+- 安裝 XcodeGen 與 CMake
+- 下載內建 Whisper 模型 `ggml-base-q5_1.bin`（不放進 Git），並編譯 whisper.cpp 靜態庫
 - 執行 `xcodegen generate`
 - 以 Release、iphoneos、關閉簽名的方式建置
+- 確認 `QuickPlay.app` 內含 `ggml-base-q5_1.bin`
 - 把 `Payload/QuickPlay.app` 打成 `QuickPlay-unsigned.ipa`
 
 ---
@@ -169,6 +177,8 @@ git push -u origin main
 | 底部進度條 | 至少 44pt 高度，方便手指拖曳 |
 | 鎖定 | 避免誤觸快轉或滑動 |
 | AI字幕 | 點一下開關 AI 字幕；長按或點旁邊選項可切換語言、引擎與顯示方式 |
+| 濾鏡 | 開啟即時人臉濾鏡抽屜，可選原圖 / 磨皮 / 瘦臉 / 嬰兒化 / 年輕化 / 老化，並微調滑桿 |
+| 抓片 | 打開互動網頁抓片，手動登入或點擊播放後再接管串流 |
 | 左上角關閉 / ← Chrome | 離開播放器。請用這個按鈕，不要靠下滑關閉 |
 
 ---
@@ -180,7 +190,9 @@ git push -u origin main
 - 長按加速倍率：1.5x、2.0x、3.0x
 - 水平滑動靈敏度：低、中、高
 - 是否顯示返回 Chrome 按鈕
-- AI 字幕與翻譯：預設引擎、來源語言（預設英文，日文緊接在旁）、顯示方式（預設雙語）、字幕大小、HLS 音訊備援
+- AI 字幕與翻譯：預設引擎（主 App 預設內建 Whisper）、來源語言（預設英文，日文緊接在旁）、顯示方式（預設雙語）、字幕大小、HLS 音訊備援
+- 狀態列會顯示「內建 Whisper 多國語音模型：已內建」與「翻譯：自動（本機離線＋免 Key 即時備援）」
+- 互動抓片自動接管
 - 高精度 API：Groq / OpenAI / 自訂 Base URL、API Key、Whisper 與翻譯模型
 
 ---
@@ -208,7 +220,8 @@ git push -u origin main
 如果你之後有 Mac：
 
 ```bash
-brew install xcodegen
+brew install xcodegen cmake
+bash scripts/prepare-whisper.sh
 xcodegen generate
 open QuickPlay.xcodeproj
 ```
@@ -234,7 +247,7 @@ project.yml                XcodeGen 專案定義
 - 主 App 可查詢 `googlechrome`、`googlechromes`
 - 允許 HTTP 串流（`NSAllowsArbitraryLoads`）
 - 語音辨識權限說明：`NSSpeechRecognitionUsageDescription`
-- 版本：2.0.0（Bundle ID 維持不變，可覆蓋安裝）
+- 版本：3.0.0（Bundle ID 維持不變，可覆蓋安裝）
 - Extension 內不呼叫 `UIApplication.shared`，改走 responder chain 開啟網址
 
 ---
